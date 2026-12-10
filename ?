@@ -33,12 +33,6 @@ local tvduhub = {}
 tvduhub.Flags = {}
 tvduhub.Log = {}
 tvduhub._elements = {}
-tvduhub._order = {}
-setmetatable(tvduhub._elements, { __newindex = function(t, k, v)
-    rawset(t, k, v)
-    tvduhub._orderN = (tvduhub._orderN or 0) + 1
-    tvduhub._order[k] = tvduhub._orderN
-end })
 
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
@@ -1140,22 +1134,6 @@ local function configPath(name)
     return Config.Folder .. "/" .. (name or Config.FileName) .. ".json"
 end
 
-local function flatConfigPath(name)
-    return Config.Folder .. "_" .. (name or Config.FileName) .. ".json"
-end
-
-local function readConfigText(name)
-    for _, path in ipairs({ configPath(name), flatConfigPath(name) }) do
-        local ok, text = pcall(readfile, path)
-        if ok and type(text) == "string" and text ~= "" then return text end
-    end
-    return nil
-end
-
-local function configExists(name)
-    return readConfigText(name) ~= nil
-end
-
 function tvduhub._queueSave()
     if not Config.Enabled or tvduhub._saveQueued then return end
     tvduhub._saveQueued = true
@@ -1167,10 +1145,8 @@ end
 
 function tvduhub:SaveConfiguration(name)
     if not (Config.Enabled and canFS()) then return false end
-
     if restoring then return false end
-
-    if not tvduhub._configLoaded and configExists(name) then
+    if not tvduhub._configLoaded and type(isfile) == "function" and isfile(configPath(name)) then
         return false
     end
     pcall(function()
@@ -1178,8 +1154,7 @@ function tvduhub:SaveConfiguration(name)
             makefolder(Config.Folder)
         end
     end)
-    local ok, json = pcall(function()
-
+    local ok = pcall(function()
         local snap = tvduhub._themeSnapshot and tvduhub._themeSnapshot() or nil
         local look = {
             Theme     = P.Name,
@@ -1191,71 +1166,28 @@ function tvduhub:SaveConfiguration(name)
             SfxKit    = CFG.sfxKit,
             Accent    = { P.Accent.R, P.Accent.G, P.Accent.B },
         }
-        return HttpService:JSONEncode({
+        writefile(configPath(name), HttpService:JSONEncode({
             Flags = tvduhub.Flags, Theme = P.Name, Look = look,
-        })
+        }))
     end)
-    local written = false
-    if ok and type(json) == "string" then
-        written = pcall(writefile, configPath(name), json)
-        if not written then
-            written = pcall(writefile, flatConfigPath(name), json)
-        end
-    end
-    if not written and not tvduhub._saveWarned then
-        tvduhub._saveWarned = true
-        pcall(function()
-            tvduhub:Notify({
-                Title = "Couldn't save settings",
-                Content = ok and "your executor refused the file write" or "a setting could not be encoded",
-                Warn = true, Duration = 5,
-            })
-        end)
-    end
-    return written
+    return ok
 end
 
 function tvduhub:LoadConfiguration(name)
     if not (Config.Enabled and canFS()) then return false end
-    if next(tvduhub._elements) == nil then return false end
-
     tvduhub._configLoaded = true
-    local text = readConfigText(name)
-    if not text then return false end
-    local ok, data = pcall(function() return HttpService:JSONDecode(text) end)
-    if not ok or type(data) ~= "table" then
-        pcall(function()
-            tvduhub:Notify({ Title = "Settings", Content = "saved settings could not be read", Warn = true, Duration = 3 })
-        end)
-        return false
-    end
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(configPath(name))) end)
+    if not ok or type(data) ~= "table" then return false end
 
     local W = tvduhub._window
-    task.delay(10, function() restoring = false end)
     task.spawn(function()
         restoring = true
-        local summary, summaryWarn
-        local finished, err = pcall(function()
-
-        local saved, applied, missing, failed = 0, 0, {}, {}
-        local flags = {}
-        for flag in pairs(data.Flags or {}) do flags[#flags + 1] = flag end
-        table.sort(flags, function(a, b)
-            local oa, ob = tvduhub._order[a] or math.huge, tvduhub._order[b] or math.huge
-            if oa ~= ob then return oa < ob end
-            return tostring(a) < tostring(b)
-        end)
-        for _, flag in ipairs(flags) do
-            local value = data.Flags[flag]
+        local saved, applied, missing = 0, 0, {}
+        for flag, value in pairs(data.Flags or {}) do
             saved = saved + 1
             local el = tvduhub._elements[flag]
             if el and el.Set then
-                local okSet, errSet = pcall(el.Set, value)
-                if okSet then
-                    applied = applied + 1
-                else
-                    failed[#failed + 1] = tostring(flag) .. " (" .. tostring(errSet) .. ")"
-                end
+                if pcall(el.Set, value) then applied = applied + 1 end
             else
                 tvduhub.Flags[flag] = value
                 missing[#missing + 1] = flag
@@ -1266,17 +1198,14 @@ function tvduhub:LoadConfiguration(name)
             table.sort(missing)
             line = line .. "  (no control for: " .. table.concat(missing, ", ") .. ")"
         end
-        if #failed > 0 then
-            line = line .. "  (failed: " .. table.concat(failed, "; ") .. ")"
-        end
         if applied < saved then warn(line) else print(line) end
-        summary = string.format("restored %d of %d settings", applied, saved)
-        summaryWarn = applied < saved
-        if not W then return end
+        if not W then
+            restoring = false
+            return
+        end
 
         local look = data.Look or {}
         local themeName = look.Theme or data.Theme
-
         if themeName then pcall(function() W:SetTheme(themeName) end) end
         if type(look.Snapshot) == "table" and tvduhub._applyThemeTable then
             pcall(function() tvduhub._applyThemeTable(look.Snapshot, themeName) end)
@@ -1290,18 +1219,7 @@ function tvduhub:LoadConfiguration(name)
         if type(a) == "table" and #a == 3 then
             pcall(function() W:SetAccent(Color3.new(a[1], a[2], a[3])) end)
         end
-        end)
         restoring = false
-        if not finished then
-            warn("[tvduhub] config restore error: " .. tostring(err))
-            summary = "settings restore hit an error"
-            summaryWarn = true
-        end
-        if summary then
-            pcall(function()
-                tvduhub:Notify({ Title = "Settings", Content = summary, Warn = summaryWarn == true, Duration = 2.5 })
-            end)
-        end
     end)
     return true
 end
@@ -1514,7 +1432,7 @@ function tvduhub:CreateWindow(cfg)
     buildPalette(cfg.Theme or "Bubblegum")
 
     local cs = cfg.ConfigurationSaving or {}
-    Config.Enabled  = cs.Enabled ~= false
+    Config.Enabled  = cs.Enabled == true
     Config.FileName = cs.FileName or Config.FileName
     Config.Folder   = cs.FolderName or Config.Folder
     tvduhub._configLoaded = false
@@ -3853,11 +3771,7 @@ function tvduhub:CreateWindow(cfg)
                     tvduhub.Flags[flag] = true
                     return
                 end
-                local okApply, errApply = pcall(apply, v == true, true)
-                value = v == true
-                tvduhub.Flags[flag] = value
-                if o.Callback then pcall(o.Callback, value) end
-                if not okApply then error(errApply, 0) end
+                apply(v == true)
             end }
             return api
         end
@@ -6721,16 +6635,7 @@ function tvduhub:CreateWindow(cfg)
     task.defer(refreshCards)
 
     if Config.Enabled then
-        task.spawn(function()
-            local waited, lastCount, stable = 0, -1, 0
-            while waited < 20 and not tvduhub._configLoaded do
-                task.wait(0.25)
-                waited = waited + 0.25
-                local count = tvduhub._orderN or 0
-                if count > 0 and count == lastCount then stable = stable + 1 else stable = 0 end
-                lastCount = count
-                if stable >= 4 then break end
-            end
+        task.delay(0, function()
             if not tvduhub._configLoaded then tvduhub:LoadConfiguration() end
         end)
     end
