@@ -6402,10 +6402,25 @@ function tvduhub:CreateWindow(cfg)
 
     local function repaint(oldP)
         local pairsList = {}
+        -- Several palette entries share a value (on a dark theme Ink, Surface,
+        -- Line and often OnAccent are all pure white). The first key to claim
+        -- a colour owns it, EVEN IF that key did not change. Without this, a
+        -- dark -> dark switch where only OnAccent flipped (white -> near
+        -- black, because the new accent is pale, e.g. Lilac) found no Ink
+        -- pair, kept the OnAccent pair, and remapped every white label in the
+        -- window to near-black -- unreadable dark text on a dark theme.
+        local claimed = {}
         for _, k in ipairs(PALETTE_KEYS) do
             local a, b = oldP[k], P[k]
-            if typeof(a) == "Color3" and typeof(b) == "Color3" and a ~= b then
-                table.insert(pairsList, { a, b })
+            if typeof(a) == "Color3" and typeof(b) == "Color3" then
+                local taken = false
+                for _, c in ipairs(claimed) do
+                    if c == a then taken = true break end
+                end
+                if not taken then
+                    table.insert(claimed, a)
+                    if a ~= b then table.insert(pairsList, { a, b }) end
+                end
             end
         end
         if #pairsList == 0 then return end
@@ -6539,6 +6554,45 @@ function tvduhub:CreateWindow(cfg)
             footerBand.Size = UDim2.new(1, 0, 0, math.max(56, P.CornerWin * 2))
         end
         for _, repaintRow in ipairs(Registry.pillRows) do pcall(repaintRow) end
+
+        -- Last word on readability. Whatever path painted a label (registry,
+        -- colour diff, a colour baked in at creation), a label that now has
+        -- poor contrast against the fill it actually sits on is corrected:
+        -- light text on dark fills, dark text on light fills. Dark themes
+        -- never end up with dark description text, light themes never with
+        -- white. Labels with enough contrast are left alone, so deliberate
+        -- colours (danger red, accent text, status colours) survive.
+        local DARK_TEXT = Color3.fromRGB(22, 10, 20)
+        local function backdropOf(d)
+            local node = d
+            while node and node ~= screen do
+                if node:IsA("GuiObject") and node.BackgroundTransparency < 0.6 then
+                    return node.BackgroundColor3
+                end
+                node = node.Parent
+            end
+            return P.Base
+        end
+        for _, d in ipairs(screen:GetDescendants()) do
+            if (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox")) and d.Text ~= "" then
+                pcall(function()
+                    local node = d
+                    while node and node ~= screen do
+                        if node:GetAttribute("FixedColor") then return end
+                        node = node.Parent
+                    end
+                    local bg = backdropOf(d)
+                    local bl = luminance(bg)
+                    if math.abs(luminance(d.TextColor3) - bl) < 0.30 then
+                        if bl > 0.5 then
+                            d.TextColor3 = P.Light and P.Ink or DARK_TEXT
+                        else
+                            d.TextColor3 = P.Light and Color3.new(1, 1, 1) or P.Ink
+                        end
+                    end
+                end)
+            end
+        end
     end
 
     -- Forward declared: SetTheme below applies a preset's pattern, and the
@@ -6576,6 +6630,14 @@ function tvduhub:CreateWindow(cfg)
         local oldP = {}
         for k, v in pairs(P) do oldP[k] = v end
         P.Accent = colour
+        -- Text ON the accent and accent-coloured text both depend on the
+        -- accent's brightness; leaving them from the old accent put white
+        -- labels on pale fills (Lilac, Mint, Honey) and dark ones on deep fills.
+        local al = luminance(colour)
+        P.OnAccent = (al > 0.6) and Color3.fromRGB(22, 10, 20) or Color3.new(1, 1, 1)
+        P.AccentText = P.Light
+            and colour:Lerp(Color3.new(0, 0, 0), (al > 0.62) and 0.55 or 0.45)
+            or colour
         repaint(oldP)
         applySheen()
         refreshCounts()
@@ -7677,15 +7739,23 @@ function tvduhub:CreateWindow(cfg)
             Name = "Roundness", Range = { 0, 34 }, Increment = 1,
             Suffix = "px", CurrentValue = P.CornerWin, Flag = "tvduhubRoundness",
             Callback = function(v)
+                -- Stored, so every later repaint (theme change, glow refresh,
+                -- footer band) uses the slider's radius instead of snapping
+                -- back to the preset's.
+                P.CornerWin = v
                 -- Descendants, not children: the footer band is a grandchild
-                -- (via footer). Filtered by the three parents that are meant
-                -- to track the window's radius.
+                -- (via footer). Filtered by the parents that are meant to
+                -- track the window's radius. GlowClip and WallpaperClip are
+                -- CanvasGroups that clip the glow and the wallpaper to a
+                -- rounded rectangle: if their radius stays at the preset's,
+                -- the glow is cut off at the wrong curve (flat) or pokes out
+                -- past the window as pointy corners (rounder window).
                 local wc = window:FindFirstChildOfClass("UICorner")
                 if wc then wc.CornerRadius = UDim.new(0, v) end
                 for _, d in ipairs(window:GetDescendants()) do
                     if d:IsA("UICorner") and d.Parent then
                         local n = d.Parent.Name
-                        if n == "Band" or n == "Tint" then
+                        if n == "Band" or n == "Tint" or n == "GlowClip" or n == "WallpaperClip" then
                             d.CornerRadius = UDim.new(0, v)
                         elseif n == "InnerBorder" then
                             d.CornerRadius = UDim.new(0, math.max(0, v - 3))
