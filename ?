@@ -1134,6 +1134,29 @@ local function configPath(name)
     return Config.Folder .. "/" .. (name or Config.FileName) .. ".json"
 end
 
+local function flatConfigPath(name)
+    return Config.Folder .. "_" .. (name or Config.FileName) .. ".json"
+end
+
+local function configExists(name)
+    if type(isfile) ~= "function" then return false end
+    local a, b = pcall(isfile, configPath(name))
+    if a and b then return true end
+    local c, d = pcall(isfile, flatConfigPath(name))
+    return c and d or false
+end
+
+local function readConfigText(name)
+    for _, path in ipairs({ configPath(name), flatConfigPath(name) }) do
+        local okExists, exists = pcall(isfile, path)
+        if okExists and exists then
+            local ok, text = pcall(readfile, path)
+            if ok and type(text) == "string" and text ~= "" then return text end
+        end
+    end
+    return nil
+end
+
 function tvduhub._queueSave()
     if not Config.Enabled or tvduhub._saveQueued then return end
     tvduhub._saveQueued = true
@@ -1148,7 +1171,7 @@ function tvduhub:SaveConfiguration(name)
 
     if restoring then return false end
 
-    if not tvduhub._configLoaded and type(isfile) == "function" and isfile(configPath(name)) then
+    if not tvduhub._configLoaded and configExists(name) then
         return false
     end
     pcall(function()
@@ -1156,7 +1179,7 @@ function tvduhub:SaveConfiguration(name)
             makefolder(Config.Folder)
         end
     end)
-    local ok = pcall(function()
+    local ok, json = pcall(function()
 
         local snap = tvduhub._themeSnapshot and tvduhub._themeSnapshot() or nil
         local look = {
@@ -1169,23 +1192,44 @@ function tvduhub:SaveConfiguration(name)
             SfxKit    = CFG.sfxKit,
             Accent    = { P.Accent.R, P.Accent.G, P.Accent.B },
         }
-        writefile(configPath(name), HttpService:JSONEncode({
+        return HttpService:JSONEncode({
             Flags = tvduhub.Flags, Theme = P.Name, Look = look,
-        }))
+        })
     end)
-    return ok
+    local written = false
+    if ok and type(json) == "string" then
+        written = pcall(writefile, configPath(name), json)
+        if not written then
+            written = pcall(writefile, flatConfigPath(name), json)
+        end
+    end
+    if not written and not tvduhub._saveWarned then
+        tvduhub._saveWarned = true
+        pcall(function()
+            tvduhub:Notify({
+                Title = "Couldn't save settings",
+                Content = ok and "your executor refused the file write" or "a setting could not be encoded",
+                Warn = true, Duration = 5,
+            })
+        end)
+    end
+    return written
 end
 
 function tvduhub:LoadConfiguration(name)
     if not (Config.Enabled and canFS()) then return false end
 
     tvduhub._configLoaded = true
-    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(configPath(name))) end)
+    local text = readConfigText(name)
+    if not text then return false end
+    local ok, data = pcall(function() return HttpService:JSONDecode(text) end)
     if not ok or type(data) ~= "table" then return false end
 
     local W = tvduhub._window
+    task.delay(10, function() restoring = false end)
     task.spawn(function()
         restoring = true
+        local finished, err = pcall(function()
 
         local saved, applied, missing = 0, 0, {}
         for flag, value in pairs(data.Flags or {}) do
@@ -1199,10 +1243,7 @@ function tvduhub:LoadConfiguration(name)
                 missing[#missing + 1] = flag
             end
         end
-        if not W then
-            restoring = false
-            return
-        end
+        if not W then return end
 
         local look = data.Look or {}
         local themeName = look.Theme or data.Theme
@@ -1220,6 +1261,7 @@ function tvduhub:LoadConfiguration(name)
         if type(a) == "table" and #a == 3 then
             pcall(function() W:SetAccent(Color3.new(a[1], a[2], a[3])) end)
         end
+        end)
         restoring = false
     end)
     return true
@@ -1584,7 +1626,6 @@ function tvduhub:CreateWindow(cfg)
     end
 
     local glowRef
-    local wallClipCorner
     local glowFadeRef
     local glowStrengthRef
     local subTextRef
@@ -1600,7 +1641,6 @@ function tvduhub:CreateWindow(cfg)
         set(window, r)
         set(window:FindFirstChild("Tint"), r)
         set(window:FindFirstChild("GlowClip"), r)
-        set(window:FindFirstChild("WallpaperClip"), r)
         set(window:FindFirstChild("Pattern"), r)
         set(window:FindFirstChild("InnerBorder"), math.max(0, r - 3))
         local band = window:FindFirstChild("Band", true)
@@ -1721,7 +1761,6 @@ function tvduhub:CreateWindow(cfg)
     local glowStrength = 1
     local function applyGlowFade()
         glowClipCorner.CornerRadius = UDim.new(0, P.CornerWin)
-        if wallClipCorner then wallClipCorner.CornerRadius = UDim.new(0, P.CornerWin) end
         local bump  = P.Light and 0 or 0.0063
 
         local scale = P.Light and 1 or 0.82
@@ -2137,25 +2176,6 @@ function tvduhub:CreateWindow(cfg)
     })
     corner(dockBar, 3)
 
-    local wallClip = new("CanvasGroup", {
-        Name = "WallpaperClip", BackgroundTransparency = 1, BorderSizePixel = 0,
-        Size = UDim2.fromScale(1, 1), ZIndex = 0, Parent = window,
-    })
-    wallClipCorner = Instance.new("UICorner")
-    wallClipCorner.CornerRadius = UDim.new(0, P.CornerWin)
-    wallClipCorner.Parent = wallClip
-    local wallpaper = new("ImageLabel", {
-        Name = "Wallpaper", BackgroundTransparency = 1, Image = "",
-        ScaleType = Enum.ScaleType.Crop, Size = UDim2.fromScale(1, 1),
-        Visible = false, ZIndex = 0, Parent = wallClip,
-    })
-
-    local wallpaperDim = new("Frame", {
-        Name = "WallpaperDim", BackgroundColor3 = P.Base, BackgroundTransparency = 0.45,
-        BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Visible = false,
-        ZIndex = 0, Parent = wallClip,
-    })
-
     local sparkleLayer = new("Frame", {
         Name = "Sparkles", BackgroundTransparency = 1,
         Size = UDim2.fromScale(1, 1), ZIndex = 1, Parent = window,
@@ -2317,7 +2337,6 @@ function tvduhub:CreateWindow(cfg)
                 if b.Parent then b.BackgroundColor3 = colour end
             end
         end
-        wallpaperDim.BackgroundColor3 = P.Base
     end
     tvduhub._recolourSparkles = recolourSparkles
 
@@ -2329,42 +2348,6 @@ function tvduhub:CreateWindow(cfg)
     pcall(function() hubBlur.Parent = game:GetService("Lighting") end)
     tvduhub._hubBlur = hubBlur
 
-    local function setWallpaper(input)
-        local img
-        if type(input) == "string" and input ~= "" then
-            if input:match("^%d+$") then
-                img = "rbxassetid://" .. input
-            elseif input:match("^rbxasset") then
-                img = input
-            elseif type(getcustomasset) == "function" and type(isfile) == "function"
-                and isfile(input) then
-                local ok, asset = pcall(getcustomasset, input)
-                img = ok and asset or nil
-            end
-        end
-        if not img then
-
-            wallpaper.Image = ""
-            wallpaper.Visible = false
-            wallpaperDim.Visible = false
-            return false
-        end
-        wallpaper.Image = img
-
-        wallpaper.Visible = true
-        wallpaperDim.Visible = true
-        return true
-    end
-    tvduhub._setWallpaper = setWallpaper
-    tvduhub._wallpaper = { image = wallpaper, dim = wallpaperDim }
-
-    local contentDim = new("Frame", {
-        Name = "ContentDim", BackgroundColor3 = P.Base, BackgroundTransparency = 0.35,
-        BorderSizePixel = 0, ZIndex = 0, Visible = wallpaper.Visible,
-        Position = UDim2.new(0, railW + 1, 0, 0), Size = UDim2.new(1, -(railW + 1), 1, 0),
-        Parent = body,
-    })
-
     local function cardOpacity()
 
         local t
@@ -2374,17 +2357,11 @@ function tvduhub:CreateWindow(cfg)
             local st = CARD_STYLES[CFG.cardStyle] or CARD_STYLES.Glass
             t = st.bgT or 0.965
         end
-        if wallpaper.Visible then t = math.min(t, 0.35) end
         for _, c in ipairs(Registry.cards) do
             if c.Parent then c.BackgroundTransparency = t end
         end
     end
     tvduhub._cardOpacity = cardOpacity
-
-    wallpaper:GetPropertyChangedSignal("Visible"):Connect(function()
-        contentDim.Visible = wallpaper.Visible
-        cardOpacity()
-    end)
 
     local content
     content = new("ScrollingFrame", {
@@ -6547,54 +6524,6 @@ function tvduhub:CreateWindow(cfg)
                     tvduhub._hubBlur.Size = px
                     tvduhub._hubBlur.Enabled = px > 0
                 end
-            end,
-        })
-
-        Tab:CreateCaption("Wallpaper")
-        local wallSec = Tab:CreateSection("Wallpaper", {
-            Description = "An image behind the hub",
-            CurrentValue = false, Flag = "tvduhubWallpaper",
-            Callback = function(v)
-                local w = tvduhub._wallpaper
-                if not w then return end
-                w.image.Visible = v and w.image.Image ~= ""
-                w.dim.Visible = w.image.Visible
-            end,
-        })
-
-        local wallInput
-        wallInput = Tab:CreateInput({
-            Name = "Image", Parent = "Wallpaper",
-            PlaceholderText = "asset id, or a file in the executor folder",
-            RemoveTextAfterFocusLost = false, Flag = "tvduhubWallpaperImage",
-            Callback = function(txt)
-                local w = tvduhub._wallpaper
-                if not w then return end
-
-                local quiet = restoring or txt == ""
-                if tvduhub._setWallpaper(txt) then
-                    w.image.Visible = tvduhub.Flags.tvduhubWallpaper == true
-                    w.dim.Visible = w.image.Visible
-                    if not quiet then tvduhub:Notify({ Title = "Wallpaper set", Duration = 2 }) end
-                elseif quiet then
-
-                else
-
-                    tvduhub:Notify({
-                        Title = "Image not found",
-                        Content = "use an asset id, or put the file in the executor folder",
-                        Warn = true, Duration = 5,
-                    })
-                end
-            end,
-        })
-
-        Tab:CreateSlider({
-            Name = "Dim", Parent = "Wallpaper", Range = { 0, 95 }, Increment = 5,
-            Suffix = "%", CurrentValue = 55, Flag = "tvduhubWallpaperDim",
-            Callback = function(v)
-                local w = tvduhub._wallpaper
-                if w then w.dim.BackgroundTransparency = 1 - (v / 100) end
             end,
         })
 
