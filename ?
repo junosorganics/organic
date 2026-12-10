@@ -1998,6 +1998,46 @@ function tvduhub:CreateWindow(cfg)
     -- refreshed, moves them when a theme is applied from anywhere else (a
     -- restored config, a preset card, SetAccent).
     local themeUIRef
+
+    -- The ONE place the window radius (P.CornerWin) is pushed to everything
+    -- that has to match the window's curve. Every theme path ends in
+    -- applySheen, and applySheen calls this, so a preset, a corner mode, a
+    -- base change, a restored config and the Roundness slider can no longer
+    -- leave some layers on a different radius from the others. Looked up by
+    -- name each time, so it adds no upvalues and survives rebuilt layers.
+    local function applyWindowRadius()
+        local r = P.CornerWin
+        local function set(inst, radius)
+            local c = inst and inst:FindFirstChildOfClass("UICorner")
+            if c then c.CornerRadius = UDim.new(0, radius) end
+        end
+        set(window, r)
+        set(window:FindFirstChild("Tint"), r)
+        set(window:FindFirstChild("GlowClip"), r)        -- glow haze clip
+        set(window:FindFirstChild("WallpaperClip"), r)   -- wallpaper clip
+        set(window:FindFirstChild("Pattern"), r)         -- dots/grid clip
+        set(window:FindFirstChild("InnerBorder"), math.max(0, r - 3))
+        local band = window:FindFirstChild("Band", true)
+        if band then
+            set(band, r)
+            -- A band shorter than its own radius is clipped flat.
+            band.Size = UDim2.new(1, 0, 0, math.max(56, r * 2))
+        end
+    end
+    tvduhub._applyWindowRadius = applyWindowRadius
+
+    -- Cards follow the corner MODE (Round/Soft/Sharp), not the window radius,
+    -- but they went stale the same way: set once at creation.
+    local function applyCardCorners()
+        local st = CARD_STYLES[CFG.cardStyle] or CARD_STYLES.Glass
+        for _, card in ipairs(Registry.cards) do
+            if card.Parent then
+                local c = card:FindFirstChildOfClass("UICorner")
+                if c then c.CornerRadius = UDim.new(0, st.radius and P.CornerCard or 0) end
+            end
+        end
+    end
+
     local function applySheen()
         window.BackgroundColor3 = P.Base
         window.BackgroundTransparency = P.WindowT
@@ -2035,6 +2075,15 @@ function tvduhub:CreateWindow(cfg)
             tc.Parent = tint
         end
         tc.CornerRadius = UDim.new(0, P.CornerWin)
+        applyWindowRadius()
+        applyCardCorners()
+        -- A theme or corner mode brings its own radius; the slider has to
+        -- show it, or the next drag starts from a number that is not on
+        -- screen and a saved theme code carries the wrong radius.
+        local rel = tvduhub._elements and tvduhub._elements.tvduhubRoundness
+        if rel and rel.Set and tvduhub.Flags.tvduhubRoundness ~= P.CornerWin then
+            pcall(rel.Set, P.CornerWin)
+        end
     end
     applySheen()
 
@@ -6656,6 +6705,10 @@ function tvduhub:CreateWindow(cfg)
             Base = b[1], Light = b[2], Accent = P.Accent,
             CornerMode = P.CornerMode, BaseName = baseName,
         })
+        -- Only the colours change. The palette rebuild resets the radius to
+        -- the corner mode's default, which would silently undo a custom
+        -- Roundness setting every time a base chip is clicked.
+        P.CornerWin = oldP.CornerWin or P.CornerWin
         repaint(oldP)
         applySheen()
         window.BackgroundColor3 = P.Base
@@ -6684,6 +6737,10 @@ function tvduhub:CreateWindow(cfg)
                 end
             end
         end
+        -- repaint returns early when no colour changed (a corner mode alone),
+        -- which skipped the glow, wallpaper and pattern clips, the cards and
+        -- the Roundness slider. applySheen reaches all of them.
+        applySheen()
         return true
     end
 
@@ -6799,9 +6856,13 @@ function tvduhub:CreateWindow(cfg)
     -- Pattern drawn from frames, so it needs no uploaded textures. Rebuilt only
     -- when the pattern or the window size changes, and capped so a large window
     -- can't spawn thousands of instances.
-    local patternLayer = new("Frame", {
+    -- A CanvasGroup, not a Frame: ClipsDescendants cuts to a plain rectangle
+    -- and ignores UICorner, so dots and grid lines near a rounded corner
+    -- poked out past the curve. A CanvasGroup clips to its UICorner, exactly
+    -- like the glow and wallpaper layers.
+    local patternLayer = new("CanvasGroup", {
         Name = "Pattern", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
-        ZIndex = 0, ClipsDescendants = true, Parent = window,
+        ZIndex = 0, Parent = window,
     })
 
     local PATTERN_CAP = 300
@@ -6809,6 +6870,10 @@ function tvduhub:CreateWindow(cfg)
     buildPattern = function(kind)
         patternLayer:ClearAllChildren()
         if not kind or kind == "None" then return end
+        -- ClearAllChildren removed the clip's corner with everything else.
+        local patternCorner = Instance.new("UICorner")
+        patternCorner.CornerRadius = UDim.new(0, P.CornerWin)
+        patternCorner.Parent = patternLayer
         -- The window's own offset size, not AbsoluteSize: AbsoluteSize includes the
         -- UIScale, so a window scaled down to fit a small screen would get a pattern
         -- that stops short of its edges.
@@ -7741,30 +7806,11 @@ function tvduhub:CreateWindow(cfg)
             Callback = function(v)
                 -- Stored, so every later repaint (theme change, glow refresh,
                 -- footer band) uses the slider's radius instead of snapping
-                -- back to the preset's.
+                -- back to the preset's. Everything that has to match the
+                -- window's curve is pushed by the shared function, the same
+                -- one every theme path goes through.
                 P.CornerWin = v
-                -- Descendants, not children: the footer band is a grandchild
-                -- (via footer). Filtered by the parents that are meant to
-                -- track the window's radius. GlowClip and WallpaperClip are
-                -- CanvasGroups that clip the glow and the wallpaper to a
-                -- rounded rectangle: if their radius stays at the preset's,
-                -- the glow is cut off at the wrong curve (flat) or pokes out
-                -- past the window as pointy corners (rounder window).
-                local wc = window:FindFirstChildOfClass("UICorner")
-                if wc then wc.CornerRadius = UDim.new(0, v) end
-                for _, d in ipairs(window:GetDescendants()) do
-                    if d:IsA("UICorner") and d.Parent then
-                        local n = d.Parent.Name
-                        if n == "Band" or n == "Tint" or n == "GlowClip" or n == "WallpaperClip" then
-                            d.CornerRadius = UDim.new(0, v)
-                        elseif n == "InnerBorder" then
-                            d.CornerRadius = UDim.new(0, math.max(0, v - 3))
-                        end
-                    end
-                end
-                -- The band's radius cannot exceed its own height, or the curve
-                -- is clipped flat.
-                footerBand.Size = UDim2.new(1, 0, 0, math.max(56, v * 2))
+                if tvduhub._applyWindowRadius then tvduhub._applyWindowRadius() end
             end,
         })
         Tab:CreateSlider({
