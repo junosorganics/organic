@@ -33,6 +33,12 @@ local tvduhub = {}
 tvduhub.Flags = {}
 tvduhub.Log = {}
 tvduhub._elements = {}
+tvduhub._order = {}
+setmetatable(tvduhub._elements, { __newindex = function(t, k, v)
+    rawset(t, k, v)
+    tvduhub._orderN = (tvduhub._orderN or 0) + 1
+    tvduhub._order[k] = tvduhub._orderN
+end })
 
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
@@ -1148,11 +1154,8 @@ end
 
 local function readConfigText(name)
     for _, path in ipairs({ configPath(name), flatConfigPath(name) }) do
-        local okExists, exists = pcall(isfile, path)
-        if okExists and exists then
-            local ok, text = pcall(readfile, path)
-            if ok and type(text) == "string" and text ~= "" then return text end
-        end
+        local ok, text = pcall(readfile, path)
+        if ok and type(text) == "string" and text ~= "" then return text end
     end
     return nil
 end
@@ -1231,18 +1234,39 @@ function tvduhub:LoadConfiguration(name)
         restoring = true
         local finished, err = pcall(function()
 
-        local saved, applied, missing = 0, 0, {}
-        for flag, value in pairs(data.Flags or {}) do
+        local saved, applied, missing, failed = 0, 0, {}, {}
+        local flags = {}
+        for flag in pairs(data.Flags or {}) do flags[#flags + 1] = flag end
+        table.sort(flags, function(a, b)
+            local oa, ob = tvduhub._order[a] or math.huge, tvduhub._order[b] or math.huge
+            if oa ~= ob then return oa < ob end
+            return tostring(a) < tostring(b)
+        end)
+        for _, flag in ipairs(flags) do
+            local value = data.Flags[flag]
             saved = saved + 1
             local el = tvduhub._elements[flag]
             if el and el.Set then
-                if pcall(el.Set, value) then applied = applied + 1 end
+                local okSet, errSet = pcall(el.Set, value)
+                if okSet then
+                    applied = applied + 1
+                else
+                    failed[#failed + 1] = tostring(flag) .. " (" .. tostring(errSet) .. ")"
+                end
             else
-
                 tvduhub.Flags[flag] = value
                 missing[#missing + 1] = flag
             end
         end
+        local line = string.format("[tvduhub] config %s: %d of %d settings applied", tostring(name or Config.FileName), applied, saved)
+        if #missing > 0 then
+            table.sort(missing)
+            line = line .. "  (no control for: " .. table.concat(missing, ", ") .. ")"
+        end
+        if #failed > 0 then
+            line = line .. "  (failed: " .. table.concat(failed, "; ") .. ")"
+        end
+        if applied < saved then warn(line) else print(line) end
         if not W then return end
 
         local look = data.Look or {}
@@ -3814,8 +3838,11 @@ function tvduhub:CreateWindow(cfg)
                     tvduhub.Flags[flag] = true
                     return
                 end
-                apply(v == true, true)
+                local okApply, errApply = pcall(apply, v == true, true)
+                value = v == true
+                tvduhub.Flags[flag] = value
                 if o.Callback then pcall(o.Callback, value) end
+                if not okApply then error(errApply, 0) end
             end }
             return api
         end
