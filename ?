@@ -1182,12 +1182,17 @@ function tvduhub:LoadConfiguration(name)
     local W = tvduhub._window
     task.spawn(function()
         restoring = true
-        local saved, applied, missing = 0, 0, {}
+        local saved, applied, missing, failed = 0, 0, {}, {}
         for flag, value in pairs(data.Flags or {}) do
             saved = saved + 1
             local el = tvduhub._elements[flag]
             if el and el.Set then
-                if pcall(el.Set, value) then applied = applied + 1 end
+                local okSet, errSet = pcall(el.Set, value)
+                if okSet then
+                    applied = applied + 1
+                else
+                    failed[#failed + 1] = tostring(flag) .. " -> " .. tostring(errSet)
+                end
             else
                 tvduhub.Flags[flag] = value
                 missing[#missing + 1] = flag
@@ -1199,6 +1204,9 @@ function tvduhub:LoadConfiguration(name)
             line = line .. "  (no control for: " .. table.concat(missing, ", ") .. ")"
         end
         if applied < saved then warn(line) else print(line) end
+        -- A restore that failed used to vanish into the pcall above, leaving a
+        -- control half-applied with no trace. Name each one.
+        for _, f in ipairs(failed) do warn(INPUT.scrub("[tvduhub] restore failed: " .. f)) end
         if not W then
             restoring = false
             return
@@ -1220,6 +1228,7 @@ function tvduhub:LoadConfiguration(name)
             pcall(function() W:SetAccent(Color3.new(a[1], a[2], a[3])) end)
         end
         restoring = false
+        if tvduhub._syncToggles then pcall(tvduhub._syncToggles) end
     end)
     return true
 end
@@ -1834,6 +1843,17 @@ function tvduhub:CreateWindow(cfg)
                 end
             end
         end
+    end
+
+    -- Redraws every switch from its stored state and recounts. Cheap, safe to
+    -- call any time; run after a config restore and after a repaint so the
+    -- switches, the "n on" counts and the saved state cannot disagree.
+    tvduhub._syncToggles = function()
+        for _, t in ipairs(allToggles) do
+            if t.sync then pcall(t.sync) end
+        end
+        pcall(refreshCounts)
+        if PinSync then pcall(PinSync) end
     end
 
     local header = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, HEADER_H), Parent = window })
@@ -3688,53 +3708,81 @@ function tvduhub:CreateWindow(cfg)
             toggleByName[entry.name] = entry
 
             local tweenToken
+
+            -- Everything the eye reads as "on": track, knob, row highlight and
+            -- its bar. Instant, and drawn from the stored state alone.
+            local function paintSwitch()
+                track.BackgroundColor3 = value and P.Accent or P.Ink
+                track.BackgroundTransparency = value and 0 or 0.88
+                trackStroke.Transparency = value and 1 or P.LineT
+                knob.Position = knobPos(value)
+                activeBar.Visible = value
+                if rowSep then rowSep.Visible = not value end
+                row.BackgroundColor3 = P.RowActive
+                row.BackgroundTransparency = value and P.RowActiveT or 1
+            end
+
             local function apply(v, silent)
                 value = v == true
                 api.CurrentValue = value
                 tvduhub.Flags[flag] = value
-                if not isAppearanceTab then
-                    activeToggles[o.Name or "Toggle"] = value or nil
-                    refreshFooter()
-                end
-                setParentState(o.Name or "Toggle", value)
-                refreshCounts()
+
+                -- The switch is drawn FIRST. The stored state and the count
+                -- were already changed above; if a helper below threw, the old
+                -- order left a toggle that counted as "on" and answered its
+                -- click with "off" while the switch still looked off.
+                tweenToken = (tweenToken or 0) + 1
+                local myToken = tweenToken
                 activeBar.Visible = value
-
-                if value and not silent then burstFrom(knob) end
-
-                PinSync()
-
                 if rowSep then rowSep.Visible = not value end
                 row.BackgroundColor3 = P.RowActive
                 row.BackgroundTransparency = value and P.RowActiveT or 1
-
-                tweenToken = (tweenToken or 0) + 1
-                local myToken = tweenToken
-                local function settle()
-                    if myToken ~= tweenToken then return end
-                    track.BackgroundColor3 = value and P.Accent or P.Ink
-                    track.BackgroundTransparency = value and 0 or 0.88
-                    knob.Position = knobPos(value)
-                end
+                trackStroke.Transparency = value and 1 or P.LineT
                 if silent then
-                    settle()
+                    paintSwitch()
                 else
                     tween(track, 0.18, { BackgroundColor3 = value and P.Accent or P.Ink, BackgroundTransparency = value and 0 or 0.88 })
                     tween(knob, 0.18, { Position = knobPos(value) }, Enum.EasingStyle.Quad)
-                    task.delay(0.22, settle)
+                    -- Whatever the tweens did, the last call wins and ends on
+                    -- the stored state.
+                    task.delay(0.22, function()
+                        if myToken == tweenToken then paintSwitch() end
+                    end)
                 end
+
+                -- Bookkeeping, each step isolated so one failure cannot stop
+                -- the rest, and above all cannot stop the callback.
+                if not isAppearanceTab then
+                    activeToggles[o.Name or "Toggle"] = value or nil
+                    pcall(refreshFooter)
+                end
+                pcall(setParentState, o.Name or "Toggle", value)
+                pcall(refreshCounts)
+                if value and not silent then pcall(burstFrom, knob) end
+                pcall(PinSync)
+
                 if not silent then
-                    click(value and "On" or "Off")
+                    pcall(click, value and "On" or "Off")
 
                     if not o.Parent then
-                        tvduhub:Notify({ Title = (o.Name or "Toggle") .. (value and " on" or " off"), Duration = 1.5 })
+                        pcall(function()
+                            tvduhub:Notify({ Title = (o.Name or "Toggle") .. (value and " on" or " off"), Duration = 1.5 })
+                        end)
                     end
                     if o.Callback then
                         local ok, err = pcall(o.Callback, value)
                         if not ok then tvduhub:Notify({ Title = (o.Name or "Toggle") .. " errored", Content = tostring(err), Warn = true, Duration = 4 }) end
                     end
-                    tvduhub._queueSave()
+                    pcall(tvduhub._queueSave)
                 end
+            end
+
+            -- Redraws the switch from the stored state without touching the
+            -- callback or the save. Used after a config restore and a repaint.
+            entry.sync = function()
+                tweenToken = (tweenToken or 0) + 1
+                value = api.CurrentValue == true
+                paintSwitch()
             end
 
             entry.park = function(on)
@@ -5361,6 +5409,7 @@ function tvduhub:CreateWindow(cfg)
                 end
             end
         end
+        if tvduhub._syncToggles then pcall(tvduhub._syncToggles) end
 
         applySheen()
 
