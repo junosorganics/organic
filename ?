@@ -3385,8 +3385,8 @@ function tvduhub:CreateWindow(cfg)
     if mobile then
         local HOLD_TIME     = 0.35   -- seconds to hold before it picks up
         local SLOP          = 10     -- pixels a finger may wander while still "holding"
-        local LEFT_RESERVE  = 160    -- Roblox menu + chat buttons (+ a margin)
-        local RIGHT_RESERVE = 130    -- player list / emote buttons (+ a margin)
+        local LEFT_RESERVE  = 165    -- Roblox menu + chat buttons (+ a margin)
+        local RIGHT_RESERVE = 100    -- player list / emote buttons (+ a margin)
 
         local pillScale = Instance.new("UIScale")
         pillScale.Scale = 1
