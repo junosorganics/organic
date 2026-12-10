@@ -4623,6 +4623,7 @@ function tvduhub:CreateWindow(cfg)
             table.insert(allToggles, entry)
             toggleByName[entry.name] = entry
 
+            local tweenToken
             local function apply(v, silent)
                 value = v == true
                 api.CurrentValue = value
@@ -4644,8 +4645,24 @@ function tvduhub:CreateWindow(cfg)
                 if rowSep then rowSep.Visible = not value end
                 row.BackgroundColor3 = P.RowActive
                 row.BackgroundTransparency = value and P.RowActiveT or 1
-                tween(track, 0.16, { BackgroundColor3 = value and P.Accent or P.Ink, BackgroundTransparency = value and 0 or 0.88 })
-                tween(knob, 0.2, { Position = knobPos(value) }, Enum.EasingStyle.Back)
+                -- Both tweens finish on the same clock, and whatever the last
+                -- call asked for is forced when they end, so an interrupted or
+                -- skipped tween can never leave the track lit with the knob left.
+                tweenToken = (tweenToken or 0) + 1
+                local myToken = tweenToken
+                local function settle()
+                    if myToken ~= tweenToken then return end
+                    track.BackgroundColor3 = value and P.Accent or P.Ink
+                    track.BackgroundTransparency = value and 0 or 0.88
+                    knob.Position = knobPos(value)
+                end
+                if silent then
+                    settle()
+                else
+                    tween(track, 0.18, { BackgroundColor3 = value and P.Accent or P.Ink, BackgroundTransparency = value and 0 or 0.88 })
+                    tween(knob, 0.18, { Position = knobPos(value) }, Enum.EasingStyle.Quad)
+                    task.delay(0.22, settle)
+                end
                 if not silent then
                     click(value and "On" or "Off")
                     -- A sub-option's row already shows its state; only a feature
@@ -5540,10 +5557,13 @@ function tvduhub:CreateWindow(cfg)
 
             -- Quick swatches. Most picks are one of a handful of colours, and
             -- hunting for "pink" on a hue bar is slower than pressing pink.
-            local quick = new("Frame", {
-                BackgroundTransparency = 1,
+            local quick = new("ScrollingFrame", {
+                BackgroundTransparency = 1, BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, mobile and 94 or 82),
                 Size = UDim2.new(1, 0, 0, 20), Parent = row,
+                CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X,
+                ScrollingDirection = Enum.ScrollingDirection.X,
+                ScrollBarThickness = 0, ClipsDescendants = true,
             })
             new("UIListLayout", {
                 FillDirection = Enum.FillDirection.Horizontal,
@@ -7549,8 +7569,18 @@ function tvduhub:CreateWindow(cfg)
             Color3.fromRGB(116,186,240), Color3.fromRGB(132,160,244), Color3.fromRGB(176,150,248),
             Color3.fromRGB(214,132,236), Color3.fromRGB(236,92,124),  Color3.fromRGB(226,222,232),
         }
-        local swatchRow = new("Frame", {
-            BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 38),
+        -- Scrolls sideways when the swatches are wider than the row (narrow
+        -- window, phone, or more accents added later); drag or swipe it.
+        local swatchRow = new("ScrollingFrame", {
+            BackgroundTransparency = 1, BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 44),
+            CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X,
+            ScrollingDirection = Enum.ScrollingDirection.X,
+            ScrollBarThickness = 3,
+            ScrollBarImageColor3 = Color3.fromRGB(150, 150, 150),
+            ScrollBarImageTransparency = 0.45,
+            ElasticBehavior = Enum.ElasticBehavior.Always,
+            ClipsDescendants = true,
             Parent = accentSection.Holder,
         })
         local hl = Instance.new("UIListLayout")
