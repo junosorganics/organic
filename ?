@@ -1144,20 +1144,16 @@ local function flatConfigPath(name)
     return Config.Folder .. "_" .. (name or Config.FileName) .. ".json"
 end
 
-local function configExists(name)
-    if type(isfile) ~= "function" then return false end
-    local a, b = pcall(isfile, configPath(name))
-    if a and b then return true end
-    local c, d = pcall(isfile, flatConfigPath(name))
-    return c and d or false
-end
-
 local function readConfigText(name)
     for _, path in ipairs({ configPath(name), flatConfigPath(name) }) do
         local ok, text = pcall(readfile, path)
         if ok and type(text) == "string" and text ~= "" then return text end
     end
     return nil
+end
+
+local function configExists(name)
+    return readConfigText(name) ~= nil
 end
 
 function tvduhub._queueSave()
@@ -1221,17 +1217,24 @@ end
 
 function tvduhub:LoadConfiguration(name)
     if not (Config.Enabled and canFS()) then return false end
+    if next(tvduhub._elements) == nil then return false end
 
     tvduhub._configLoaded = true
     local text = readConfigText(name)
     if not text then return false end
     local ok, data = pcall(function() return HttpService:JSONDecode(text) end)
-    if not ok or type(data) ~= "table" then return false end
+    if not ok or type(data) ~= "table" then
+        pcall(function()
+            tvduhub:Notify({ Title = "Settings", Content = "saved settings could not be read", Warn = true, Duration = 3 })
+        end)
+        return false
+    end
 
     local W = tvduhub._window
     task.delay(10, function() restoring = false end)
     task.spawn(function()
         restoring = true
+        local summary, summaryWarn
         local finished, err = pcall(function()
 
         local saved, applied, missing, failed = 0, 0, {}, {}
@@ -1267,6 +1270,8 @@ function tvduhub:LoadConfiguration(name)
             line = line .. "  (failed: " .. table.concat(failed, "; ") .. ")"
         end
         if applied < saved then warn(line) else print(line) end
+        summary = string.format("restored %d of %d settings", applied, saved)
+        summaryWarn = applied < saved
         if not W then return end
 
         local look = data.Look or {}
@@ -1287,6 +1292,16 @@ function tvduhub:LoadConfiguration(name)
         end
         end)
         restoring = false
+        if not finished then
+            warn("[tvduhub] config restore error: " .. tostring(err))
+            summary = "settings restore hit an error"
+            summaryWarn = true
+        end
+        if summary then
+            pcall(function()
+                tvduhub:Notify({ Title = "Settings", Content = summary, Warn = summaryWarn == true, Duration = 2.5 })
+            end)
+        end
     end)
     return true
 end
@@ -6706,7 +6721,16 @@ function tvduhub:CreateWindow(cfg)
     task.defer(refreshCards)
 
     if Config.Enabled then
-        task.delay(0, function()
+        task.spawn(function()
+            local waited, lastCount, stable = 0, -1, 0
+            while waited < 20 and not tvduhub._configLoaded do
+                task.wait(0.25)
+                waited = waited + 0.25
+                local count = tvduhub._orderN or 0
+                if count > 0 and count == lastCount then stable = stable + 1 else stable = 0 end
+                lastCount = count
+                if stable >= 4 then break end
+            end
             if not tvduhub._configLoaded then tvduhub:LoadConfiguration() end
         end)
     end
