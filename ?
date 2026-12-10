@@ -33,6 +33,7 @@ local tvduhub = {}
 tvduhub.Flags = {}
 tvduhub.Log = {}
 tvduhub._elements = {}
+tvduhub.Version = "5.8"
 
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
@@ -1183,22 +1184,49 @@ function tvduhub:LoadConfiguration(name)
     task.spawn(function()
         restoring = true
         local saved, applied, missing, failed = 0, 0, {}, {}
+        local pending = 0
+        -- As Rayfield does it: every saved flag is restored in its own thread,
+        -- so a callback that waits (a WaitForChild, a character that has not
+        -- spawned) or errors holds up nothing else, and a flag is only set
+        -- when the saved value differs from what the control already shows.
+        -- A serial loop let one slow callback stall every flag after it,
+        -- and re-set controls that were already right.
         for flag, value in pairs(data.Flags or {}) do
             saved = saved + 1
             local el = tvduhub._elements[flag]
             if el and el.Set then
-                local okSet, errSet = pcall(el.Set, value)
-                if okSet then
+                local kind = type(value)
+                local simple = kind == "boolean" or kind == "number" or kind == "string"
+                if simple and tvduhub.Flags[flag] == value then
                     applied = applied + 1
                 else
-                    failed[#failed + 1] = tostring(flag) .. " -> " .. tostring(errSet)
+                    pending = pending + 1
+                    task.spawn(function()
+                        local okSet, errSet = pcall(el.Set, value)
+                        if okSet then
+                            applied = applied + 1
+                        else
+                            failed[#failed + 1] = tostring(flag) .. " -> " .. tostring(errSet)
+                        end
+                        pending = pending - 1
+                    end)
                 end
             else
                 tvduhub.Flags[flag] = value
                 missing[#missing + 1] = flag
             end
         end
-        local line = string.format("[tvduhub] config %s: %d of %d settings applied", tostring(name or Config.FileName), applied, saved)
+        -- Wait for them, but not forever: a callback that never returns must
+        -- not keep the theme from being restored or leave `restoring` on.
+        local waited = 0
+        while pending > 0 and waited < 3 do
+            task.wait(0.05)
+            waited = waited + 0.05
+        end
+        if pending > 0 then
+            warn(string.format("[tvduhub] %d setting(s) were still applying after 3s; continuing", pending))
+        end
+        local line = string.format("[tvduhub " .. tvduhub.Version .. "] config %s: %d of %d settings applied", tostring(name or Config.FileName), applied, saved)
         if #missing > 0 then
             table.sort(missing)
             line = line .. "  (no control for: " .. table.concat(missing, ", ") .. ")"
@@ -3792,11 +3820,11 @@ function tvduhub:CreateWindow(cfg)
                 if o.Callback then pcall(o.Callback, on) end
             end
 
-            track.MouseButton1Click:Connect(function() apply(not value) end)
+            track.MouseButton1Click:Connect(function() apply(not api.CurrentValue) end)
             local kb = toKeyCode(o.Keybind)
-            if kb then keybound[kb] = function() apply(not value) end end
+            if kb then keybound[kb] = function() apply(not api.CurrentValue) end end
             table.insert(panicHooks, function()
-                if not value then return end
+                if not api.CurrentValue then return end
                 if o.Parent then
 
                     entry.saved = true
