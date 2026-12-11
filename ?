@@ -2833,6 +2833,7 @@ function tvduhub:CreateWindow(cfg)
             items = {}, SIZE = 60, GAP = 8, TOP = 12,
             LEFT = 165, RIGHT = 100, HOLD = 0.35, SLOP = 10,
             glow = P.Glow or 0.7, solving = false,
+            k = 1,      -- size factor, 1 = full size (see SetHudButtonScale)
         }
         tvduhub._hud = HUD
 
@@ -2855,7 +2856,7 @@ function tvduhub:CreateWindow(cfg)
             end
             for _, it in ipairs(HUD.items) do
                 if it.visible then
-                    list[#list + 1] = { key = it, w = HUD.SIZE, x = it.x, x0 = it.x }
+                    list[#list + 1] = { key = it, w = HUD.SIZE * HUD.k, x = it.x, x0 = it.x }
                 end
             end
             return list
@@ -3036,6 +3037,7 @@ function tvduhub:CreateWindow(cfg)
             -- Painted by HUD.paintOne only; the theme's colour swap skips it.
             it.root:SetAttribute("FixedColor", true)
             it.scale = Instance.new("UIScale")
+            it.scale.Scale = HUD.k
             it.scale.Parent = it.root
 
             it.halo2 = new("Frame", {
@@ -3129,7 +3131,7 @@ function tvduhub:CreateWindow(cfg)
                         if it.touch ~= input then return end
                         it.dragging = true
                         it.grab = it.x - input.Position.X
-                        tween(it.scale, 0.12, { Scale = 1.08 })
+                        tween(it.scale, 0.12, { Scale = 1.08 * HUD.k })
                     end)
                 end)
                 table.insert(libConns, UserInputService.InputChanged:Connect(function(input)
@@ -3147,7 +3149,7 @@ function tvduhub:CreateWindow(cfg)
                     if it.dragging then
                         it.moved = true
                         task.delay(0.25, function() it.moved = false end)
-                        tween(it.scale, 0.12, { Scale = 1 })
+                        tween(it.scale, 0.12, { Scale = HUD.k })
                     end
                     it.touch, it.dragging = nil, false
                 end))
@@ -3168,19 +3170,19 @@ function tvduhub:CreateWindow(cfg)
                     HUD.paintOne(it)
                     HUD.settle()
                     if FX.Motion then
-                        it.scale.Scale = 0.4
-                        tween(it.scale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
+                        it.scale.Scale = 0.4 * HUD.k
+                        tween(it.scale, 0.28, { Scale = HUD.k }, Enum.EasingStyle.Back)
                     else
-                        it.scale.Scale = 1
+                        it.scale.Scale = HUD.k
                     end
                 else
                     HUD.settle()
                     if FX.Motion then
-                        tween(it.scale, 0.16, { Scale = 0.4 })
+                        tween(it.scale, 0.16, { Scale = 0.4 * HUD.k })
                         task.delay(0.17, function()
                             if it.showToken == token and it.root.Parent then
                                 it.root.Visible = false
-                                it.scale.Scale = 1
+                                it.scale.Scale = HUD.k
                             end
                         end)
                     else
@@ -3214,6 +3216,20 @@ function tvduhub:CreateWindow(cfg)
             table.insert(HUD.items, it)
             HUD.paintOne(it)
             return api
+        end
+
+        -- One size for every button: 1 is full size (60 across), 0.6 is the
+        -- smallest. The top edge stays level with the pill at any size.
+        function tvduhub:SetHudButtonScale(k)
+            HUD.k = math.clamp(tonumber(k) or 1, 0.6, 1)
+            for _, it in ipairs(HUD.items) do
+                if it.visible and it.root.Parent then
+                    tween(it.scale, 0.12, { Scale = HUD.k })
+                elseif it.scale then
+                    it.scale.Scale = HUD.k
+                end
+            end
+            HUD.settle()
         end
 
         -- Keep the line tidy when the pill appears, changes width, or the
