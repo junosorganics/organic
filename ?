@@ -2743,10 +2743,21 @@ function tvduhub:CreateWindow(cfg)
             return math.clamp(x, lo, hi)
         end
 
-        local function placePill(x)
+        -- glide: true when something else pushed the pill out of its way,
+        -- so it slides to the new spot instead of jumping there. A pill that
+        -- is being dragged, or placed for any other reason, is set at once.
+        local pillGlide = nil
+        local function placePill(x, glide)
             pillCenterX = clampCenter(x)
             pill.AnchorPoint = Vector2.new(0.5, 0)
-            pill.Position = UDim2.new(0, pillCenterX, 0, 12)
+            local to = UDim2.new(0, pillCenterX, 0, 12)
+            if pillGlide then pcall(function() pillGlide:Cancel() end) pillGlide = nil end
+            if glide and FX.Motion then
+                pillGlide = tween(pill, 0.2, { Position = to })
+                task.delay(0.22, placeNotifications)
+            else
+                pill.Position = to
+            end
             placeNotifications()
             if tvduhub._hudAfterPill then tvduhub._hudAfterPill() end
         end
@@ -2854,9 +2865,13 @@ function tvduhub:CreateWindow(cfg)
                 local x = (mobile and pillCenterX) or (pill.AbsolutePosition.X + w / 2)
                 list[#list + 1] = { key = "pill", w = w, x = x, x0 = x }
             end
+            -- A button with its name tab out is wider by the tab, and the
+            -- middle of the pair sits half a tab to that side of the button.
             for _, it in ipairs(HUD.items) do
                 if it.visible then
-                    list[#list + 1] = { key = it, w = HUD.SIZE * HUD.k, x = it.x, x0 = it.x }
+                    local ext = (it.extW or 0) * HUD.k
+                    local x = it.x + (it.side or 1) * ext / 2
+                    list[#list + 1] = { key = it, w = HUD.SIZE * HUD.k + ext, x = x, x0 = x }
                 end
             end
             return list
@@ -2876,7 +2891,13 @@ function tvduhub:CreateWindow(cfg)
                 for _, e in ipairs(list) do
                     if e.key == anchorKey then anchor = e end
                 end
-                if anchor and anchorX then anchor.x = anchorX end
+                if anchor and anchorX then
+                    -- anchorX is where the button itself is wanted
+                    if anchor.key ~= "pill" then
+                        anchorX = anchorX + (anchor.key.side or 1) * (anchor.key.extW or 0) * HUD.k / 2
+                    end
+                    anchor.x = anchorX
+                end
                 -- Too much for the usual limits (a narrow screen): use the
                 -- whole width rather than stack things on top of each other.
                 local need = HUD.GAP * (#list - 1)
@@ -2934,12 +2955,26 @@ function tvduhub:CreateWindow(cfg)
                 for _, e in ipairs(list) do
                     if e.key == "pill" then
                         -- The pill only moves on mobile, where it can be dragged.
+                        -- Pushed by a button, it glides; dragged itself, it does not.
                         if mobile and tvduhub._pillPlace and math.abs(e.x - e.x0) > 0.5 then
-                            tvduhub._pillPlace(e.x)
+                            tvduhub._pillPlace(e.x, anchorKey ~= "pill")
                         end
                     else
-                        e.key.x = e.x
-                        e.key.root.Position = UDim2.new(0, math.floor(e.x + 0.5), 0, HUD.TOP)
+                        local it = e.key
+                        local bx = e.x - (it.side or 1) * (it.extW or 0) * HUD.k / 2
+                        it.x = bx
+                        local px = math.floor(bx + 0.5)
+                        -- The one under your finger follows it exactly. Anything
+                        -- else that has to move glides to its new spot.
+                        if it.dragging or it.snap or not FX.Motion then
+                            if it.glide then pcall(function() it.glide:Cancel() end) it.glide = nil end
+                            it.root.Position = UDim2.new(0, px, 0, HUD.TOP)
+                        elseif it.shownX ~= px then
+                            if it.glide then pcall(function() it.glide:Cancel() end) end
+                            it.glide = tween(it.root, 0.2, { Position = UDim2.new(0, px, 0, HUD.TOP) })
+                        end
+                        it.shownX = px
+                        it.snap = nil
                     end
                 end
             end)
@@ -3001,6 +3036,19 @@ function tvduhub:CreateWindow(cfg)
 
             it.spark.Visible = on
             it.spark.BackgroundColor3 = P.Accent
+
+            -- the name tab, when the button has one
+            if it.ext then
+                it.ext.BackgroundColor3 = P.Base
+                it.extRing.Enabled = it.ring.Enabled
+                it.extRing.Color = it.ring.Color
+                it.extRing.Transparency = it.ring.Transparency
+                it.extRing.Thickness = it.ring.Thickness
+                it.extTitle.TextColor3 = it.extTitleColor or P.Ink
+                it.extTitle.Font = FONT_HEAD
+                it.extSub.TextColor3 = P.Ink
+                it.extSub.Font = FONT_MED
+            end
         end
 
         function HUD.paint()
@@ -3167,6 +3215,7 @@ function tvduhub:CreateWindow(cfg)
                 local token = it.showToken
                 if v then
                     it.root.Visible = true
+                    it.snap = true      -- appears in its place, does not glide into it
                     HUD.paintOne(it)
                     HUD.settle()
                     if FX.Motion then
@@ -3203,6 +3252,125 @@ function tvduhub:CreateWindow(cfg)
             function api:SetLabel(text)
                 it.name = tostring(text or it.name)
                 it.nameLbl.Text = it.name
+            end
+
+            -- The name tab: a rounded tab that slides out of the side of the
+            -- button with two lines of writing on it (for the Select button,
+            -- who is selected). It is part of the button: it scales with it,
+            -- takes room on the line so the pill and the other buttons move
+            -- out of its way, and slides back in when cleared.
+            --
+            --   b:SetDetail({ Title = "Davina", TitleColor = Color3, Sub = "@name",
+            --                 SubRich = "<font ...>@name</font>" })   -- show / update
+            --   b:SetDetail(nil)                                      -- slide it away
+            --   b:SetDetailSide("Left")                               -- or "Right"
+            it.side, it.extW = 1, 0
+            local EXT_H = HUD.SIZE - 10
+            local function extLayout()
+                local right = it.side == 1
+                local pad = HUD.SIZE / 2 + 6
+                it.ext.AnchorPoint = Vector2.new(right and 0 or 1, 0.5)
+                it.ext.Position = UDim2.fromScale(0.5, 0.5)
+                for _, l in ipairs({ it.extTitle, it.extSub }) do
+                    l.TextXAlignment = right and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
+                    l.AnchorPoint = Vector2.new(right and 0 or 1, 0)
+                    l.Position = UDim2.new(right and 0 or 1, right and pad or -pad,
+                        0, l == it.extTitle and 9 or 26)
+                end
+            end
+            local function extBuild()
+                it.ext = new("Frame", {
+                    Name = "Detail", BackgroundColor3 = P.Base, BackgroundTransparency = 0.05,
+                    BorderSizePixel = 0, ClipsDescendants = true, Visible = false,
+                    Size = UDim2.new(0, HUD.SIZE / 2, 0, EXT_H), ZIndex = 2, Parent = it.root,
+                })
+                new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.ext })
+                it.extRing = new("UIStroke", {
+                    Color = P.Line, Transparency = P.LineT, Thickness = 1,
+                    ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = it.ext,
+                })
+                it.extTitle = new("TextLabel", {
+                    BackgroundTransparency = 1, Text = "", TextSize = 12,
+                    TextColor3 = P.Ink, Font = FONT_HEAD,
+                    TextYAlignment = Enum.TextYAlignment.Center,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    Size = UDim2.new(0, 60, 0, 16), Parent = it.ext,
+                })
+                if FONT_HEAD_FACE then pcall(function() it.extTitle.FontFace = FONT_HEAD_FACE end) end
+                it.extSub = new("TextLabel", {
+                    BackgroundTransparency = 1, Text = "", TextSize = 10, RichText = true,
+                    TextColor3 = P.Ink, TextTransparency = 0.15, Font = FONT_MED,
+                    TextYAlignment = Enum.TextYAlignment.Center,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    Size = UDim2.new(0, 60, 0, 14), Parent = it.ext,
+                })
+                extLayout()
+            end
+
+            function api:SetDetail(d)
+                if not it.root.Parent then return end
+                if type(d) ~= "table" or not (d.Title or d.Sub) then
+                    if (it.extW or 0) == 0 then return end
+                    it.extW, it.extKey = 0, nil
+                    it.extToken = (it.extToken or 0) + 1
+                    local token = it.extToken
+                    local shut = UDim2.new(0, HUD.SIZE / 2, 0, EXT_H)
+                    if it.ext then
+                        if FX.Motion then
+                            tween(it.ext, 0.2, { Size = shut })
+                            task.delay(0.22, function()
+                                if it.extToken == token and it.ext and it.ext.Parent then
+                                    it.ext.Visible = false
+                                end
+                            end)
+                        else
+                            it.ext.Size = shut
+                            it.ext.Visible = false
+                        end
+                    end
+                    HUD.solve(it)
+                    return
+                end
+                if not it.ext then extBuild() end
+                local title, sub = tostring(d.Title or ""), tostring(d.Sub or "")
+                it.extTitleColor = typeof(d.TitleColor) == "Color3" and d.TitleColor or nil
+                it.extTitle.Text = title
+                it.extTitle.TextColor3 = it.extTitleColor or P.Ink
+                it.extSub.Text = d.SubRich and tostring(d.SubRich) or sub
+                -- Same words as before: only the colours could have changed
+                -- (a rainbow name moving), so nothing is measured or moved.
+                local key = title .. "\0" .. sub
+                if key == it.extKey and it.extW > 0 then return end
+                it.extKey = key
+                local w = 40
+                pcall(function()
+                    w = math.max(
+                        TextService:GetTextSize(title, 12, FONT_HEAD, Vector2.new(1000, 100)).X,
+                        TextService:GetTextSize(sub, 10, FONT_MED, Vector2.new(1000, 100)).X)
+                end)
+                w = math.clamp(math.ceil(w) + 6, 40, 170)
+                it.extTitle.Size = UDim2.new(0, w, 0, 16)
+                it.extSub.Size = UDim2.new(0, w, 0, 14)
+                it.extW = w + 18
+                it.extToken = (it.extToken or 0) + 1
+                extLayout()
+                it.ext.Visible = true
+                local open = UDim2.new(0, HUD.SIZE / 2 + it.extW, 0, EXT_H)
+                if FX.Motion then
+                    tween(it.ext, 0.2, { Size = open })
+                else
+                    it.ext.Size = open
+                end
+                HUD.paintOne(it)
+                HUD.solve(it)
+            end
+
+            function api:SetDetailSide(side)
+                local want = (tostring(side):lower() == "left") and -1 or 1
+                if want == it.side then return end
+                it.side = want
+                if it.ext then extLayout() end
+                HUD.solve(it)
             end
             function api:Destroy()
                 it.visible = false
