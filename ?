@@ -2748,7 +2748,9 @@ function tvduhub:CreateWindow(cfg)
             pill.AnchorPoint = Vector2.new(0.5, 0)
             pill.Position = UDim2.new(0, pillCenterX, 0, 12)
             placeNotifications()
+            if tvduhub._hudAfterPill then tvduhub._hudAfterPill() end
         end
+        tvduhub._pillPlace = placePill
 
         local activeTouch, holdThread, dragging, grabOffset, startPos
         local function endHold()
@@ -2810,6 +2812,425 @@ function tvduhub:CreateWindow(cfg)
         click("Tick")
         setVisible(true)
     end)
+
+    -- ===== HUD BUTTONS =====
+    -- Round on-screen toggles ("Bubble") that sit on the same line as the
+    -- FPS / ping pill and are moved the same way: hold, then slide sideways.
+    -- Whatever is being dragged keeps its place; the pill and the other
+    -- buttons slide out of its way, inside the same left / right limits the
+    -- pill uses. They are drawn from plain Frames, take their colours from the
+    -- theme (accent, base, ink), and copy the theme's Border style and Glow.
+    --
+    --   local b = tvduhub:CreateHudButton({
+    --       Name = "Spam",            -- the word on the button
+    --       Slot = 0.75,              -- where it starts, 0 = left limit, 1 = right
+    --       AutoToggle = true,        -- false: a press only calls Callback
+    --       Callback = function(on, b) end,
+    --   })
+    --   b:SetVisible(true)  b:SetState(true)  b:SetTag("tap")  b:Destroy()
+    do
+        local HUD = {
+            items = {}, SIZE = 60, GAP = 8, TOP = 12,
+            LEFT = 165, RIGHT = 100, HOLD = 0.35, SLOP = 10,
+            glow = P.Glow or 0.7, solving = false,
+        }
+        tvduhub._hud = HUD
+
+        function HUD.limits()
+            local cam = workspace.CurrentCamera
+            local vpx = cam and cam.ViewportSize.X or 800
+            local lo, hi = HUD.LEFT, vpx - HUD.RIGHT
+            if hi - lo < HUD.SIZE then lo, hi = 0, vpx end
+            return lo, hi
+        end
+
+        -- Everything on the line right now: the pill (when showing) and each
+        -- visible button, as { key, w, x } with x the centre.
+        function HUD.entries()
+            local list = {}
+            if pill.Visible then
+                local w = pill.AbsoluteSize.X
+                local x = (mobile and pillCenterX) or (pill.AbsolutePosition.X + w / 2)
+                list[#list + 1] = { key = "pill", w = w, x = x, x0 = x }
+            end
+            for _, it in ipairs(HUD.items) do
+                if it.visible then
+                    list[#list + 1] = { key = it, w = HUD.SIZE, x = it.x, x0 = it.x }
+                end
+            end
+            return list
+        end
+
+        -- Lays the line out with no overlaps. `anchorKey` is the thing that
+        -- keeps its place (the one being dragged, or the pill); `anchorX` is
+        -- where it wants its centre.
+        function HUD.solve(anchorKey, anchorX)
+            if HUD.solving then return end
+            HUD.solving = true
+            pcall(function()
+                local lo, hi = HUD.limits()
+                local list = HUD.entries()
+                if #list == 0 then return end
+                local anchor = nil
+                for _, e in ipairs(list) do
+                    if e.key == anchorKey then anchor = e end
+                end
+                if anchor and anchorX then anchor.x = anchorX end
+                -- Too much for the usual limits (a narrow screen): use the
+                -- whole width rather than stack things on top of each other.
+                local need = HUD.GAP * (#list - 1)
+                for _, e in ipairs(list) do need = need + e.w end
+                if need > hi - lo then
+                    local cam = workspace.CurrentCamera
+                    lo, hi = 4, (cam and cam.ViewportSize.X or 800) - 4
+                end
+                -- Dragged right up to a limit, it takes the end spot and
+                -- whatever was sitting there moves inwards.
+                local edge = 0
+                if anchor then
+                    if anchor.x >= hi - anchor.w / 2 - 0.5 then
+                        edge = 1
+                    elseif anchor.x <= lo + anchor.w / 2 + 0.5 then
+                        edge = -1
+                    end
+                end
+                table.sort(list, function(a, b)
+                    if edge ~= 0 and (a == anchor) ~= (b == anchor) then
+                        if edge == 1 then return b == anchor end
+                        return a == anchor
+                    end
+                    if a.x == b.x then return a == anchor and b ~= anchor end
+                    return a.x < b.x
+                end)
+                local ai = 1
+                for i, e in ipairs(list) do
+                    if e == anchor then ai = i end
+                end
+                local n = #list
+                local function gapOf(a, b) return (a.w + b.w) / 2 + HUD.GAP end
+                local a = list[ai]
+                a.x = math.clamp(a.x, lo + a.w / 2, math.max(lo + a.w / 2, hi - a.w / 2))
+                -- push the neighbours outwards from the one that keeps its place
+                for i = ai + 1, n do
+                    list[i].x = math.max(list[i].x, list[i - 1].x + gapOf(list[i - 1], list[i]))
+                end
+                for i = ai - 1, 1, -1 do
+                    list[i].x = math.min(list[i].x, list[i + 1].x - gapOf(list[i], list[i + 1]))
+                end
+                -- then bring anything past a limit back in, shunting the rest
+                if list[n].x + list[n].w / 2 > hi then
+                    list[n].x = hi - list[n].w / 2
+                    for i = n - 1, 1, -1 do
+                        list[i].x = math.min(list[i].x, list[i + 1].x - gapOf(list[i], list[i + 1]))
+                    end
+                end
+                if list[1].x - list[1].w / 2 < lo then
+                    list[1].x = lo + list[1].w / 2
+                    for i = 2, n do
+                        list[i].x = math.max(list[i].x, list[i - 1].x + gapOf(list[i - 1], list[i]))
+                    end
+                end
+                for _, e in ipairs(list) do
+                    if e.key == "pill" then
+                        -- The pill only moves on mobile, where it can be dragged.
+                        if mobile and tvduhub._pillPlace and math.abs(e.x - e.x0) > 0.5 then
+                            tvduhub._pillPlace(e.x)
+                        end
+                    else
+                        e.key.x = e.x
+                        e.key.root.Position = UDim2.new(0, math.floor(e.x + 0.5), 0, HUD.TOP)
+                    end
+                end
+            end)
+            HUD.solving = false
+        end
+
+        function HUD.settle()
+            HUD.solve(pill.Visible and "pill" or nil)
+        end
+
+        function HUD.paintOne(it)
+            if not (it.root and it.root.Parent) then return end
+            local on = it.state == true
+            local border = CFG.border or "Hairline"
+            local g = math.clamp(HUD.glow or 0.7, 0, 1)
+
+            it.face.BackgroundColor3 = P.Base
+            it.nameLbl.TextColor3 = P.Ink
+            it.nameLbl.Font = FONT_HEAD
+
+            it.ring.Enabled = not (border == "None" and not on)
+            it.ring.Color = (on or border == "Glow") and P.Accent or P.Line
+            it.ring.Transparency = on and 0 or (border == "Glow" and 0.4 or P.LineT)
+            it.ring.Thickness = on and 2 or (border == "Hairline" and 1 or 1.5)
+
+            it.inner.Visible = (border == "Double")
+            it.innerRing.Color = it.ring.Color
+            it.innerRing.Transparency = on and 0.4 or 0.7
+
+            -- The halo: always there with the Glow border, otherwise only
+            -- while the button is on. Its strength is the theme's Glow.
+            local near, far = 1, 1
+            if border == "Glow" then
+                near = 1 - (on and 0.34 or 0.16) * g
+                far  = 1 - (on and 0.16 or 0.07) * g
+            elseif on then
+                near = 1 - 0.28 * g
+                far  = 1 - 0.12 * g
+            end
+            it.halo1.BackgroundColor3 = P.Accent
+            it.halo2.BackgroundColor3 = P.Accent
+            it.halo1.BackgroundTransparency = near
+            it.halo2.BackgroundTransparency = far
+
+            local word = it.tagText or (on and "on" or "off")
+            it.tagLbl.Text = word
+            it.tagLbl.Font = FONT_MED
+            if on or it.tagText then
+                it.tag.BackgroundColor3 = P.Accent
+                it.tag.BackgroundTransparency = on and 0 or 0.35
+                it.tagLbl.TextColor3 = P.OnAccent
+                it.tagLbl.TextTransparency = 0
+            else
+                it.tag.BackgroundColor3 = P.Ink
+                it.tag.BackgroundTransparency = 0.87
+                it.tagLbl.TextColor3 = P.Ink
+                it.tagLbl.TextTransparency = 0.45
+            end
+
+            it.spark.Visible = on
+            it.spark.BackgroundColor3 = P.Accent
+        end
+
+        function HUD.paint()
+            for _, it in ipairs(HUD.items) do pcall(HUD.paintOne, it) end
+        end
+        tvduhub._hudPaint = HUD.paint
+        tvduhub._hudAfterPill = function() HUD.solve("pill") end
+        table.insert(Registry.painters, HUD.paint)
+
+        -- The Theme tab's Glow slider.
+        local prevGlow = glowStrengthRef
+        glowStrengthRef = function(v)
+            if prevGlow then prevGlow(v) end
+            HUD.glow = v
+            HUD.paint()
+        end
+
+        function tvduhub:CreateHudButton(o)
+            o = o or {}
+            local it = {
+                name = tostring(o.Name or "Button"), state = o.CurrentValue == true,
+                visible = false, cb = o.Callback, auto = o.AutoToggle ~= false,
+            }
+            local lo, hi = HUD.limits()
+            it.x = lo + (hi - lo) * (tonumber(o.Slot) or (#HUD.items == 0 and 0.25 or 0.75))
+
+            it.root = new("Frame", {
+                Name = "HudButton_" .. it.name, BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0),
+                Position = UDim2.new(0, math.floor(it.x + 0.5), 0, HUD.TOP),
+                Size = UDim2.new(0, HUD.SIZE, 0, HUD.SIZE),
+                Visible = false, Parent = screen,
+            })
+            -- Painted by HUD.paintOne only; the theme's colour swap skips it.
+            it.root:SetAttribute("FixedColor", true)
+            it.scale = Instance.new("UIScale")
+            it.scale.Parent = it.root
+
+            it.halo2 = new("Frame", {
+                BackgroundColor3 = P.Accent, BackgroundTransparency = 1, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.new(1, 18, 1, 18), ZIndex = 1, Parent = it.root,
+            })
+            new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.halo2 })
+            it.halo1 = new("Frame", {
+                BackgroundColor3 = P.Accent, BackgroundTransparency = 1, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.new(1, 9, 1, 9), ZIndex = 2, Parent = it.root,
+            })
+            new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.halo1 })
+
+            it.face = new("TextButton", {
+                Name = "Face", Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+                BackgroundColor3 = P.Base, BackgroundTransparency = 0.05,
+                Size = UDim2.fromScale(1, 1), ZIndex = 3, Parent = it.root,
+            })
+            new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.face })
+            -- a little lighter at the top, like the menu's own sheen
+            new("UIGradient", {
+                Rotation = 90,
+                Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(214, 214, 214)),
+                Parent = it.face,
+            })
+            it.ring = new("UIStroke", {
+                Color = P.Line, Transparency = P.LineT, Thickness = 1,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = it.face,
+            })
+            it.inner = new("Frame", {
+                BackgroundTransparency = 1, Position = UDim2.new(0, 4, 0, 4),
+                Size = UDim2.new(1, -8, 1, -8), Visible = false, ZIndex = 4, Parent = it.face,
+            })
+            new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.inner })
+            it.innerRing = new("UIStroke", {
+                Color = P.Line, Transparency = 0.7, Thickness = 1, Parent = it.inner,
+            })
+
+            it.nameLbl = new("TextLabel", {
+                BackgroundTransparency = 1, Text = it.name, TextSize = 12,
+                TextColor3 = P.Ink, Font = FONT_HEAD,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                TextYAlignment = Enum.TextYAlignment.Center,
+                Position = UDim2.new(0, 2, 0, 14), Size = UDim2.new(1, -4, 0, 16),
+                ZIndex = 5, Parent = it.face,
+            })
+            if FONT_HEAD_FACE then pcall(function() it.nameLbl.FontFace = FONT_HEAD_FACE end) end
+
+            it.tag = new("Frame", {
+                BackgroundColor3 = P.Ink, BackgroundTransparency = 0.87, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 32),
+                Size = UDim2.new(0, 28, 0, 14), ZIndex = 5, Parent = it.face,
+            })
+            new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.tag })
+            it.tagLbl = new("TextLabel", {
+                BackgroundTransparency = 1, Text = "off", TextSize = 9,
+                TextColor3 = P.Ink, TextTransparency = 0.45, Font = FONT_MED,
+                Size = UDim2.fromScale(1, 1), ZIndex = 6, Parent = it.tag,
+            })
+
+            it.spark = new("Frame", {
+                BackgroundColor3 = P.Accent, BorderSizePixel = 0, Rotation = 45,
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -8, 0, 8),
+                Size = UDim2.new(0, 7, 0, 7), Visible = false, ZIndex = 6, Parent = it.root,
+            })
+            new("UICorner", { CornerRadius = UDim.new(0, 1), Parent = it.spark })
+
+            local api = {}
+            it.api = api
+
+            it.face.MouseButton1Click:Connect(function()
+                if it.moved then return end
+                if it.auto then
+                    it.state = not it.state
+                    HUD.paintOne(it)
+                end
+                click(it.state and "On" or "Off")
+                if it.cb then task.spawn(it.cb, it.state, api) end
+            end)
+
+            -- Hold, then slide sideways: the same gesture as the pill.
+            if mobile then
+                it.face.InputBegan:Connect(function(input)
+                    if input.UserInputType ~= Enum.UserInputType.Touch or it.touch then return end
+                    it.touch, it.dragging, it.startPos = input, false, input.Position
+                    if it.hold then pcall(task.cancel, it.hold) end
+                    it.hold = task.delay(HUD.HOLD, function()
+                        it.hold = nil
+                        if it.touch ~= input then return end
+                        it.dragging = true
+                        it.grab = it.x - input.Position.X
+                        tween(it.scale, 0.12, { Scale = 1.08 })
+                    end)
+                end)
+                table.insert(libConns, UserInputService.InputChanged:Connect(function(input)
+                    if input ~= it.touch then return end
+                    if it.dragging then
+                        HUD.solve(it, input.Position.X + it.grab)
+                    elseif it.hold and (input.Position - it.startPos).Magnitude > HUD.SLOP then
+                        pcall(task.cancel, it.hold)
+                        it.hold = nil
+                    end
+                end))
+                table.insert(libConns, UserInputService.InputEnded:Connect(function(input)
+                    if input ~= it.touch then return end
+                    if it.hold then pcall(task.cancel, it.hold) it.hold = nil end
+                    if it.dragging then
+                        it.moved = true
+                        task.delay(0.25, function() it.moved = false end)
+                        tween(it.scale, 0.12, { Scale = 1 })
+                    end
+                    it.touch, it.dragging = nil, false
+                end))
+            end
+
+            -- Showing pops the button in (it grows from small with a little
+            -- bounce); hiding shrinks it away. With the theme's motion
+            -- switched off it simply appears and disappears.
+            function api:SetVisible(v)
+                v = v == true
+                if not it.root.Parent then it.visible = false return end
+                if v == it.visible then HUD.paintOne(it) return end
+                it.visible = v
+                it.showToken = (it.showToken or 0) + 1
+                local token = it.showToken
+                if v then
+                    it.root.Visible = true
+                    HUD.paintOne(it)
+                    HUD.settle()
+                    if FX.Motion then
+                        it.scale.Scale = 0.4
+                        tween(it.scale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
+                    else
+                        it.scale.Scale = 1
+                    end
+                else
+                    HUD.settle()
+                    if FX.Motion then
+                        tween(it.scale, 0.16, { Scale = 0.4 })
+                        task.delay(0.17, function()
+                            if it.showToken == token and it.root.Parent then
+                                it.root.Visible = false
+                                it.scale.Scale = 1
+                            end
+                        end)
+                    else
+                        it.root.Visible = false
+                    end
+                end
+            end
+            function api:SetState(v)
+                it.state = v == true
+                HUD.paintOne(it)
+            end
+            function api:GetState() return it.state end
+            -- A word to show in place of on / off (nil puts on / off back).
+            function api:SetTag(text)
+                it.tagText = (text ~= nil and text ~= "") and tostring(text) or nil
+                HUD.paintOne(it)
+            end
+            function api:SetLabel(text)
+                it.name = tostring(text or it.name)
+                it.nameLbl.Text = it.name
+            end
+            function api:Destroy()
+                it.visible = false
+                for i, other in ipairs(HUD.items) do
+                    if other == it then table.remove(HUD.items, i) break end
+                end
+                pcall(function() it.root:Destroy() end)
+                HUD.settle()
+            end
+
+            table.insert(HUD.items, it)
+            HUD.paintOne(it)
+            return api
+        end
+
+        -- Keep the line tidy when the pill appears, changes width, or the
+        -- screen turns.
+        pill:GetPropertyChangedSignal("Visible"):Connect(function()
+            task.defer(HUD.settle)
+        end)
+        pill:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            task.defer(HUD.settle)
+        end)
+        local hudCam = workspace.CurrentCamera
+        if hudCam then
+            table.insert(libConns, hudCam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                task.defer(HUD.settle)
+            end))
+        end
+    end
 
     local activeToggles, frames, clock = {}, 0, 0
 
@@ -5670,6 +6091,7 @@ function tvduhub:CreateWindow(cfg)
             ws.Color = (name == "Glow") and P.Accent or P.Line
             ws.Transparency = (name == "Glow") and 0.45 or P.LineT
         end
+        if tvduhub._hudPaint then pcall(tvduhub._hudPaint) end
         return true
     end
 
