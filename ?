@@ -1328,8 +1328,14 @@ function tvduhub:Notify(opts)
         if l.text == text then return end
     end
 
+    -- Room is made by dropping the oldest one that is not sticky; a sticky
+    -- notification is only dropped when everything showing is sticky.
     while #live >= 4 do
-        local oldest = table.remove(live, 1)
+        local at = 1
+        for i, l in ipairs(live) do
+            if not l.sticky then at = i break end
+        end
+        local oldest = table.remove(live, at)
         pcall(function() oldest.pill:Destroy() end)
     end
 
@@ -1408,7 +1414,7 @@ function tvduhub:Notify(opts)
     })
     corner(fill, 1)
 
-    table.insert(live, { pill = pill, text = text })
+    table.insert(live, { pill = pill, text = text, sticky = opts.Sticky == true })
 
     local fades = {}
     local function record(o)
@@ -1457,9 +1463,23 @@ function tvduhub:Notify(opts)
 
     fadeIn()
 
-    tween(fill, dur, { Size = UDim2.new(0, 0, 1, 0) }, Enum.EasingStyle.Linear)
+    -- Sticky = true: it stays until it is tapped or the script that made it
+    -- calls Dismiss() on what this returns. There is no countdown bar. A
+    -- MaxDuration (seconds) can still be given as a backstop.
+    --   local n = tvduhub:Notify({ Title = "...", Content = "...", Sticky = true })
+    --   if n then n:Dismiss() end
+    if opts.Sticky then
+        track.Visible = false
+        if tonumber(opts.MaxDuration) then task.delay(tonumber(opts.MaxDuration), dismiss) end
+    else
+        tween(fill, dur, { Size = UDim2.new(0, 0, 1, 0) }, Enum.EasingStyle.Linear)
+        task.delay(dur, dismiss)
+    end
 
-    task.delay(dur, dismiss)
+    return {
+        Dismiss = function() dismiss() end,
+        Alive = function() return not dead end,
+    }
 end
 
 tvduhub.CreateNotification = tvduhub.Notify
