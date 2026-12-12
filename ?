@@ -2741,19 +2741,77 @@ function tvduhub:CreateWindow(cfg)
 
     local function setVisible(state)
         hidden = not state
-        window.Visible = state
         if not state and tvduhub._closeOpenMenu then pcall(tvduhub._closeOpenMenu) end
 
         if tvduhub._hideTip then tvduhub._hideTip() end
 
+        if tvduhub.ShowMinPill == nil then
+            tvduhub.ShowMinPill = (cfg.ShowFPSWhenMinimised ~= false)
+        end
+        local showPill = (not state) and (tvduhub.ShowMinPill or mobile)
+
+        -- THE HUB AND THE PILL TURN INTO EACH OTHER (wistrvia, 12 Dec 2026).
+        -- Minimising: the window shrinks and travels to where the pill is, in
+        -- 0.2 s, and the pill pops up as it arrives. Opening: the window
+        -- starts small at the pill and grows back out to where it was, in
+        -- 0.26 s. The window scales about its own centre, so moving the
+        -- centre onto the pill while it shrinks is the whole effect.
+        -- With motion switched off, or no pill to go to, it just appears and
+        -- disappears as before.
+        tvduhub._visGen = (tvduhub._visGen or 0) + 1
+        local gen = tvduhub._visGen
+        local function pillSpot()
+            if pill.AbsoluteSize.X <= 0 then return nil end
+            local sp = window.Parent and window.Parent.AbsolutePosition or Vector2.zero
+            return UDim2.fromOffset(pill.AbsolutePosition.X + pill.AbsoluteSize.X / 2 - sp.X,
+                pill.AbsolutePosition.Y + pill.AbsoluteSize.Y / 2 - sp.Y)
+        end
+        -- where the window lives: remembered whenever it is at rest
+        if not (tvduhub._winBusy and os.clock() < tvduhub._winBusy) and window.Visible then
+            tvduhub._winHome = window.Position
+        end
+        local home = tvduhub._winHome or window.Position
         if FX.Motion then
+            tvduhub._winBusy = os.clock() + 0.3
             if state then
-                windowScale.Scale = 0.96 * fitScale
-                tween(windowScale, 0.3, { Scale = fitScale }, Enum.EasingStyle.Back)
-            else
-                windowScale.Scale = fitScale
+                local from = pill.Visible and pillSpot() or nil
+                pill.Visible = false
+                window.Visible = true
+                if from then
+                    window.Position = from
+                    windowScale.Scale = 0.08 * fitScale
+                    tween(window, 0.26, { Position = home })
+                    tween(windowScale, 0.26, { Scale = fitScale })
+                else
+                    window.Position = home
+                    windowScale.Scale = 0.96 * fitScale
+                    tween(windowScale, 0.3, { Scale = fitScale }, Enum.EasingStyle.Back)
+                end
+            elseif window.Visible then
+                local to = showPill and pillSpot() or nil
+                tween(windowScale, 0.2, { Scale = (to and 0.08 or 0.9) * fitScale })
+                if to then tween(window, 0.2, { Position = to }) end
+                task.delay(0.2, function()
+                    if tvduhub._visGen ~= gen then return end
+                    window.Visible = false
+                    window.Position = home
+                    windowScale.Scale = fitScale
+                    if showPill then
+                        pill.Visible = true
+                        local ps = pill:FindFirstChildOfClass("UIScale")
+                        if not ps then
+                            ps = Instance.new("UIScale")
+                            ps.Parent = pill
+                        end
+                        ps.Scale = 0.7
+                        tween(ps, 0.22, { Scale = 1 }, Enum.EasingStyle.Back)
+                    end
+                    placeNotifications()
+                end)
             end
         else
+            window.Visible = state
+            window.Position = home
             windowScale.Scale = fitScale
         end
 
@@ -2763,11 +2821,10 @@ function tvduhub:CreateWindow(cfg)
             tvduhub._hubBlur.Enabled = px > 0
         end
 
-        if tvduhub.ShowMinPill == nil then
-            tvduhub.ShowMinPill = (cfg.ShowFPSWhenMinimised ~= false)
+        -- with motion on, the pill is shown when the window has arrived at it
+        if not (FX.Motion and not state and window.Visible) then
+            pill.Visible = showPill
         end
-
-        pill.Visible = (not state) and (tvduhub.ShowMinPill or mobile)
         placeNotifications()
     end
 
@@ -4753,6 +4810,9 @@ function tvduhub:CreateWindow(cfg)
                     AnchorPoint = Vector2.new(0, 0.5),
                     Position = UDim2.new(0, 7, 0.5, 0),
                     Size = UDim2.fromOffset(20, 20), Visible = false, Parent = button,
+                    -- the whole picture, in its own shape: stretched to the
+                    -- square, a picture that is not square came out squished
+                    ScaleType = Enum.ScaleType.Fit,
                 })
                 corner(buttonPic, 99)
                 buttonText.Position = UDim2.new(0, 33, 0, 0)
@@ -4784,7 +4844,12 @@ function tvduhub:CreateWindow(cfg)
             local function menuH()
                 return math.min(menuList.AbsoluteContentSize.Y + 10, 220)
             end
+            -- While the list is sliding open or shut its height belongs to the
+            -- slide; nothing else may set it until this moment has passed.
+            local slideUntil = 0
+            local slideGen = 0
             local function sizeMenu()
+                if os.clock() < slideUntil then return end
                 if menu.Parent == button then
                     menu.Size = UDim2.new(1, 0, 0, menuH())
                 else
@@ -4804,7 +4869,40 @@ function tvduhub:CreateWindow(cfg)
                 else
                     tvduhub._closeOpenMenu = nil
                 end
-                menu.Visible = open
+                -- THE SLIDE (wistrvia, 12 Dec 2026). Open: the list starts with
+                -- no height and grows down to its full height in 0.18 s. Shut:
+                -- it shrinks back to nothing in 0.13 s and only then is taken
+                -- off the screen. The list clips what is inside it, so the
+                -- rows are uncovered rather than squashed.
+                slideGen = slideGen + 1
+                local mine = slideGen
+                if open then
+                    local full = menu.Size
+                    menu.Size = UDim2.new(full.X.Scale, full.X.Offset, 0, 0)
+                    menu.Visible = true
+                    slideUntil = os.clock() + 0.2
+                    tween(menu, 0.18, { Size = full })
+                    task.delay(0.21, function()
+                        -- the rows may have been measured late: settle on
+                        -- the true height once the slide is over
+                        if slideGen == mine and menu.Visible then sizeMenu() end
+                    end)
+                    tvduhub._openMenuParts = { menu, button }
+                elseif menu.Visible then
+                    slideUntil = os.clock() + 0.15
+                    tween(menu, 0.13, { Size = UDim2.new(menu.Size.X.Scale, menu.Size.X.Offset, 0, 0) })
+                    task.delay(0.14, function()
+                        if slideGen ~= mine then return end
+                        menu.Visible = false
+                        -- back home under its button, ready for next time
+                        menu.Parent = button
+                        menu.Position = UDim2.new(0, 0, 1, 5)
+                        sizeMenu()
+                    end)
+                    if tvduhub._openMenuParts and tvduhub._openMenuParts[1] == menu then
+                        tvduhub._openMenuParts = nil
+                    end
+                end
                 tween(chev, 0.14, { Rotation = open and 0 or 180 })
                 row.ZIndex = open and 60 or 2
                 chipStroke.Color = open and P.Accent or P.Line
@@ -4877,6 +4975,7 @@ function tvduhub:CreateWindow(cfg)
                                 AnchorPoint = Vector2.new(0, 0.5),
                                 Position = UDim2.new(0, 6, 0.5, 0),
                                 Size = UDim2.fromOffset(20, 20), Parent = item,
+                                ScaleType = Enum.ScaleType.Fit,   -- not stretched to the square
                             })
                             corner(pic, 99)
                         end
@@ -4928,7 +5027,9 @@ function tvduhub:CreateWindow(cfg)
                 local o = ov.AbsolutePosition
                 local b = button.AbsolutePosition
                 local h = menuH()
-                menu.Size = UDim2.fromOffset(button.AbsoluteSize.X, h)
+                if os.clock() >= slideUntil then
+                    menu.Size = UDim2.fromOffset(button.AbsoluteSize.X, h)
+                end
                 local y = b.Y - o.Y + button.AbsoluteSize.Y + 5
 
                 local cam = workspace.CurrentCamera
@@ -4939,23 +5040,46 @@ function tvduhub:CreateWindow(cfg)
 
             button.MouseButton1Click:Connect(function()
                 click("Tick")
-                local opening = not menu.Visible
+                -- "open" means open and not already on its way shut
+                local opening = not (menu.Visible and tvduhub._openMenuParts
+                    and tvduhub._openMenuParts[1] == menu)
                 if opening then
+                    slideUntil = 0
                     menu.Parent = tvduhub._overlay or button
                     placeMenu()
                 end
                 setOpen(opening)
                 if opening then
-
                     task.defer(function()
                         if menu.Visible then placeMenu() end
                     end)
-                else
-                    menu.Parent = button
-                    menu.Position = UDim2.new(0, 0, 1, 5)
-                    menu.Size = UDim2.new(1, 0, 0, menuH())
                 end
+                -- shutting puts the list back under its button itself, once
+                -- it has finished sliding (see setOpen)
             end)
+
+            -- A TAP ANYWHERE ELSE SHUTS IT: on the hub, on the game, anywhere
+            -- that is not the open list or the button it belongs to. One
+            -- listener for the whole library, made with the first dropdown.
+            if not tvduhub._outsideTap then
+                tvduhub._outsideTap = UserInputService.InputBegan:Connect(function(input)
+                    if input.UserInputType ~= Enum.UserInputType.MouseButton1
+                        and input.UserInputType ~= Enum.UserInputType.Touch then return end
+                    local parts, close = tvduhub._openMenuParts, tvduhub._closeOpenMenu
+                    if not (parts and close) then return end
+                    local x, y = input.Position.X, input.Position.Y
+                    for _, g in ipairs(parts) do
+                        if g and g.Parent then
+                            local p, sz = g.AbsolutePosition, g.AbsoluteSize
+                            if x >= p.X and x <= p.X + sz.X and y >= p.Y and y <= p.Y + sz.Y then
+                                return   -- on the list or its button: theirs to handle
+                            end
+                        end
+                    end
+                    pcall(close)
+                end)
+                table.insert(libConns, tvduhub._outsideTap)
+            end
 
             api.Set = function(a, b)
 
