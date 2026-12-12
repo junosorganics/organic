@@ -38,7 +38,28 @@ tvduhub.Version = "5.8"
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+local IS_MOBILE = (function()
+    -- PHONE OR PC, decided once. It used to be asked straight away: "is there
+    -- a touch screen and no mouse". Run early, while the game is still
+    -- loading, Roblox has not found the touch screen yet and the answer came
+    -- out as PC, so the hub was laid out for a PC and the phone-only parts
+    -- were left out (wistrvia, 12 Dec 2026: "it only does that when i execute
+    -- the script early"). Now: wait for the game to finish loading, ask what
+    -- the device is (a phone or tablet is always mobile), and only if that
+    -- cannot be asked fall back on touch-and-no-mouse, after giving the
+    -- input devices up to 5 seconds to show up.
+    local UIS = game:GetService("UserInputService")
+    if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
+    local ok, platform = pcall(function() return UIS:GetPlatform() end)
+    if ok and (platform == Enum.Platform.IOS or platform == Enum.Platform.Android) then return true end
+    if ok and (platform == Enum.Platform.Windows or platform == Enum.Platform.OSX
+        or platform == Enum.Platform.UWP) then return false end
+    local t0 = os.clock()
+    while os.clock() - t0 < 5 and not (UIS.TouchEnabled or UIS.MouseEnabled or UIS.KeyboardEnabled) do
+        task.wait(0.1)
+    end
+    return UIS.TouchEnabled and not UIS.MouseEnabled
+end)()
 local RunService       = game:GetService("RunService")
 local SoundService     = game:GetService("SoundService")
 local TextService      = game:GetService("TextService")
@@ -1499,7 +1520,7 @@ function tvduhub:CreateWindow(cfg)
     local panicKey  = toKeyCode(cfg.PanicKey) or Enum.KeyCode.End
     local showText  = cfg.ShowText or (cfg.Name or "Hub")
 
-    local mobile = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+    local mobile = IS_MOBILE   -- decided once, after the game has loaded (see the top)
 
     local HEADER_H = mobile and 40 or 56
     local FOOTER_H = mobile and 0 or 28
