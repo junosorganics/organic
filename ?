@@ -1611,7 +1611,12 @@ function tvduhub:CreateWindow(cfg)
         Size = mobile and UDim2.new(0, 520, 0, 300) or UDim2.new(0, 760, 0, 580),
         ClipsDescendants = true,
         Active = true,
-        Draggable = true,
+        -- Not Draggable: that old switch lets a drag that starts ANYWHERE on
+        -- the window move it, so a scroll that the list did not take (at the
+        -- end of a list, or started on a gap between rows) slid the whole
+        -- hub across the screen. The window is moved by its header only; see
+        -- just under where the header is made.
+        Draggable = false,
         Parent = screen,
     })
     corner(window, P.CornerWin)
@@ -1905,6 +1910,39 @@ function tvduhub:CreateWindow(cfg)
     end
 
     local header = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, HEADER_H), Parent = window })
+    -- MOVING THE WINDOW: by the header, and only by the header. A press or a
+    -- touch that starts on it is followed until it is let go; one that starts
+    -- anywhere else (a scroll in the page or the tab list) never moves the
+    -- window. In a function of its own so it adds no names to this one.
+    ;(function()
+        local held, from, origin
+        header.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1
+                and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            held, from, origin = input, input.Position, window.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End and held == input then
+                    held = nil
+                end
+            end)
+        end)
+        table.insert(libConns, UserInputService.InputChanged:Connect(function(input)
+            if not held then return end
+            local mine = input == held
+                or (held.UserInputType == Enum.UserInputType.MouseButton1
+                    and input.UserInputType == Enum.UserInputType.MouseMovement)
+            if not mine then return end
+            local d = input.Position - from
+            window.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X,
+                origin.Y.Scale, origin.Y.Offset + d.Y)
+        end))
+        table.insert(libConns, UserInputService.InputEnded:Connect(function(input)
+            if input == held or (held and held.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1) then
+                held = nil
+            end
+        end))
+    end)()
     padding(header, 0, mobile and 10 or 12, 0, mobile and 10 or 12)
     new("Frame", {
         BackgroundColor3 = P.Line, BackgroundTransparency = P.LineT, BorderSizePixel = 0,
