@@ -2760,6 +2760,33 @@ function tvduhub:CreateWindow(cfg)
         -- disappears as before.
         tvduhub._visGen = (tvduhub._visGen or 0) + 1
         local gen = tvduhub._visGen
+
+        -- THE HUB OPENS WHERE IT WAS CLOSED (wistrvia, 13 Dec 2026: "if i
+        -- scrolled all the way down, closed the hub and then opened it again
+        -- i'll be at the top again"). The page's scroll place is noted as the
+        -- window closes and put back as it opens: at once, and again once the
+        -- window has grown back to full size (a place set while it is still
+        -- tiny can be cut short).
+        do
+            local sc = tvduhub._content
+            if sc and sc.Parent then
+                if not state then
+                    if window.Visible and not (tvduhub._winBusy and os.clock() < tvduhub._winBusy) then
+                        tvduhub._scrollKeep = sc.CanvasPosition
+                    end
+                elseif tvduhub._scrollKeep then
+                    local keep = tvduhub._scrollKeep
+                    for _, t in ipairs({ 0, 0.05, 0.3 }) do
+                        task.delay(t, function()
+                            if tvduhub._visGen ~= gen or not sc.Parent then return end
+                            if math.abs(sc.CanvasPosition.Y - keep.Y) > 1 then
+                                sc.CanvasPosition = keep
+                            end
+                        end)
+                    end
+                end
+            end
+        end
         local function pillSpot()
             if pill.AbsoluteSize.X <= 0 then return nil end
             local sp = window.Parent and window.Parent.AbsolutePosition or Vector2.zero
@@ -3130,6 +3157,12 @@ function tvduhub:CreateWindow(cfg)
             it.face.BackgroundColor3 = P.Base
             it.nameLbl.TextColor3 = P.Ink
             it.nameLbl.Font = FONT_HEAD
+            if it.icon then
+                for _, s in ipairs(it.icon.strokes) do s.Color = P.Ink end
+                it.icon.pupil.BackgroundColor3 = P.Ink
+                it.icon.gap.BackgroundColor3 = P.Base
+                it.icon.slash.BackgroundColor3 = P.AccentText or P.Accent
+            end
 
             it.ring.Enabled = not (border == "None" and not on)
             it.ring.Color = (on or border == "Glow") and P.Accent or P.Line
@@ -3155,7 +3188,7 @@ function tvduhub:CreateWindow(cfg)
             it.halo1.BackgroundTransparency = near
             it.halo2.BackgroundTransparency = far
 
-            local word = it.tagText or (on and "on" or "off")
+            local word = it.tagText or it.plainTag or (on and "on" or "off")
             it.tagLbl.Text = word
             it.tagLbl.Font = FONT_MED
             if on or it.tagText then
@@ -3271,6 +3304,60 @@ function tvduhub:CreateWindow(cfg)
                 ZIndex = 5, Parent = it.face,
             })
             if FONT_HEAD_FACE then pcall(function() it.nameLbl.FontFace = FONT_HEAD_FACE end) end
+
+            -- A PICTURE IN PLACE OF THE NAME (wistrvia, 13 Dec 2026: the Hide
+            -- button). Icon = "eyeoff" draws an eye with a slash through it,
+            -- from plain Frames so it takes the theme's colours: each lid is a
+            -- stroked circle seen through a clipping Frame, the pupil a round
+            -- Frame, the slash a thin Frame at 45 degrees with a wider one in
+            -- the button's own colour under it to cut a gap. Tag = "hide" is a
+            -- plain word for the little tab instead of on / off.
+            it.plainTag = (o.Tag ~= nil) and tostring(o.Tag) or nil
+            if o.Icon == "eyeoff" then
+                it.nameLbl.Visible = false
+                local box = new("Frame", {
+                    Name = "Icon", BackgroundTransparency = 1,
+                    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0, 22),
+                    Size = UDim2.new(0, 26, 0, 26), ZIndex = 5, Parent = it.face,
+                })
+                it.icon = { strokes = {} }
+                for _, upper in ipairs({ true, false }) do
+                    local clip = new("Frame", {
+                        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
+                        AnchorPoint = Vector2.new(0.5, upper and 1 or 0),
+                        Position = UDim2.fromScale(0.5, 0.5),
+                        Size = UDim2.new(0, 26, 0, 8), ZIndex = 5, Parent = box,
+                    })
+                    local ring = new("Frame", {
+                        BackgroundTransparency = 1, BorderSizePixel = 0,
+                        AnchorPoint = Vector2.new(0.5, 0.5),
+                        Position = UDim2.new(0.5, 0, upper and 1 or 0, upper and 5.8 or -5.8),
+                        Size = UDim2.new(0, 23.4, 0, 23.4), ZIndex = 5, Parent = clip,
+                    })
+                    new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = ring })
+                    table.insert(it.icon.strokes, new("UIStroke", {
+                        Color = P.Ink, Transparency = 0.08, Thickness = 1.7, Parent = ring,
+                    }))
+                end
+                it.icon.pupil = new("Frame", {
+                    BackgroundColor3 = P.Ink, BackgroundTransparency = 0.08, BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.new(0, 6.6, 0, 6.6), ZIndex = 5, Parent = box,
+                })
+                new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.icon.pupil })
+                it.icon.gap = new("Frame", {
+                    BackgroundColor3 = P.Base, BorderSizePixel = 0, Rotation = -45,
+                    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.new(0, 25, 0, 5), ZIndex = 6, Parent = box,
+                })
+                new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.icon.gap })
+                it.icon.slash = new("Frame", {
+                    BackgroundColor3 = P.AccentText or P.Accent, BorderSizePixel = 0, Rotation = -45,
+                    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.new(0, 25, 0, 2), ZIndex = 7, Parent = box,
+                })
+                new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = it.icon.slash })
+            end
 
             it.tag = new("Frame", {
                 BackgroundColor3 = P.Ink, BackgroundTransparency = 0.87, BorderSizePixel = 0,
