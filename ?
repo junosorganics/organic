@@ -1125,6 +1125,7 @@ local function imageFor(icon)
 end
 
 local Sound = { Enabled = false, Volume = 0.4, Ids = { On = 6042053626, Off = 6042053626, Tick = 6042053626 } }
+tvduhub._sound = Sound   -- so a script can hush the menu's own sounds for a while and put them back
 
 local function click(kind)
     if not Sound.Enabled then return end
@@ -2986,6 +2987,10 @@ function tvduhub:CreateWindow(cfg)
         click("Tick")
         setVisible(true)
     end)
+    -- For a script that hides the whole screen layer and still wants the pill
+    -- to work (the Hide button): where the pill is, and how to open the hub.
+    tvduhub._pill = pill
+    tvduhub._pillOpen = function() setVisible(true) end
 
     -- ===== HUD BUTTONS =====
     -- Round on-screen toggles ("Bubble") that sit on the same line as the
@@ -3381,7 +3386,9 @@ function tvduhub:CreateWindow(cfg)
             local api = {}
             it.api = api
 
-            it.face.MouseButton1Click:Connect(function()
+            -- A press, as its own function, so something other than the
+            -- button's face can press it too (it.press).
+            function it.press()
                 if it.moved then return end
                 if it.auto then
                     it.state = not it.state
@@ -3389,7 +3396,8 @@ function tvduhub:CreateWindow(cfg)
                 end
                 click(it.state and "On" or "Off")
                 if it.cb then task.spawn(it.cb, it.state, api) end
-            end)
+            end
+            it.face.MouseButton1Click:Connect(it.press)
 
             -- Hold, then slide sideways: the same gesture as the pill.
             if mobile then
@@ -4264,6 +4272,10 @@ function tvduhub:CreateWindow(cfg)
 
             currentHolder = holder
             currentSectionMeta = meta
+            if sectionName then
+                Tab._secs = Tab._secs or {}
+                Tab._secs[sectionName] = { holder, meta }
+            end
 
             return {
                 Holder = holder,
@@ -4345,6 +4357,16 @@ function tvduhub:CreateWindow(cfg)
                 Row = row,
                 SetRight = function(_, v) if right then right.Text = tostring(v) end end,
             }
+        end
+
+        -- Go back to a card made earlier on this tab, by its title: the rows
+        -- made next go into it (wistrvia, 13 Dec 2026: one card for the three
+        -- on-screen buttons, whose switches are made in different places).
+        function Tab:UseSection(sectionName)
+            local s = Tab._secs and Tab._secs[sectionName]
+            if not (s and s[1] and s[1].Parent) then return false end
+            currentHolder, currentSectionMeta = s[1], s[2]
+            return true
         end
 
         local function holderFor()
